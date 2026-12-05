@@ -13,7 +13,7 @@
 #include "dmabuf/protocol.h"
 
 namespace {
-constexpr const wchar_t *picker_labels[] = {
+std::vector<std::wstring> picker_labels = {
     L"选择窗口（请保持窗口打开并放于桌面上）",
     L"选择窗口（请保持窗口打开）",
     L"选择窗口",
@@ -36,6 +36,29 @@ struct Proxy {
 
 void report(const char *message) {
     if (audit) std::fprintf(audit, "%s\n", message);
+}
+
+void load_picker_labels(const std::wstring &path) {
+    FILE *file = _wfopen(path.c_str(), L"rb");
+    if (!file) return;
+    char text[8192];
+    const size_t length = std::fread(text, 1, sizeof(text), file);
+    std::fclose(file);
+    std::vector<std::wstring> loaded;
+    size_t start{};
+    while (start < length) {
+        size_t end = start;
+        while (end < length && text[end] != '\n' && text[end] != '\r') ++end;
+        if (end > start) {
+            wchar_t wide[256];
+            const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                                  text + start, static_cast<int>(end - start),
+                                                  wide, ARRAYSIZE(wide));
+            if (count > 0) loaded.emplace_back(wide, count);
+        }
+        start = end + 1;
+    }
+    if (!loaded.empty()) picker_labels = std::move(loaded);
 }
 
 BOOL CALLBACK find_target(HWND window, LPARAM) {
@@ -95,8 +118,8 @@ BOOL CALLBACK find_picker(HWND window, LPARAM parameter) {
         item->get_CurrentControlType(&type);
         item->get_CurrentBoundingRectangle(&box);
         if (name)
-            for (const auto *picker_label : picker_labels)
-                if (!wcscmp(name, picker_label)) is_picker = true;
+            for (const auto &picker_label : picker_labels)
+                if (!wcscmp(name, picker_label.c_str())) is_picker = true;
         if (type == UIA_ComboBoxControlTypeId ||
             (name && !wcscmp(name, L"请选择") && !found.input.right))
             found.input = box;
@@ -286,6 +309,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     const std::wstring prefix = std::wstring(filename ? filename + 1 : image) + L" ";
     audit = _wfopen((base + L"\\actions.log").c_str(), L"a");
     if (audit) setvbuf(audit, nullptr, _IONBF, 0);
+    load_picker_labels(base + L"\\picker-labels");
     const ULONGLONG target_deadline = GetTickCount64() + 600000;
     do {
         target_pid = 0;

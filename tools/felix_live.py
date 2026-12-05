@@ -97,6 +97,18 @@ def compatibility_status(root):
     return version, "unverified"
 
 
+def write_picker_labels(runtime):
+    """Let a new client UI wording be handled without rebuilding the helper."""
+    try:
+        data = json.loads(COMPATIBILITY.read_text(encoding="utf-8"))
+        labels = data.get("helper_anchors", {}).get("picker_labels", [])
+        labels = [label for label in labels if isinstance(label, str) and label.strip()]
+        if labels:
+            (runtime / "picker-labels").write_text("\n".join(labels) + "\n", encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+
+
 def install(root, installer, assets, interactive):
     if not installer.is_file() or installer.suffix.lower() != ".exe":
         raise ValueError("Supply the official Windows .exe installer")
@@ -341,6 +353,7 @@ def run_session(root, direct, renderer="default", ui_resize=True):
     runtime = Path(os.environ["RUNTIME_DIRECTORY"])
     if runtime != Path(os.environ["XDG_RUNTIME_DIR"]) / unit:
         raise ValueError("Start the session through the launch command")
+    write_picker_labels(runtime)
     groups = Path("/proc/self/cgroup").read_text().splitlines()
     unified = next((item[3:] for item in groups if item.startswith("0::")), None)
     if unified is None:
