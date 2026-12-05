@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "official_windows_download": "https://streamingtool.douyin.com/",
   "windows_client_version_source": "installed Windows client build after official update",
   "local_candidate": {
@@ -69,5 +69,32 @@
     "notes": "docs/releases/0.2.0-experimental.1.md",
     "development_state": "deferred at user request due to quota; no automatic continuation",
     "new_runtime_binaries": false
-  }
+  },
+  "policy": "The compatibility payload lives outside the versioned client directory and is applied on every launch. Unknown client versions still start with generic detection; they are logged as unverified instead of being blocked.",
+  "versions": [
+    {
+      "version": "13.5.3.594779824",
+      "status": "verified",
+      "tested": "2026-12-06",
+      "notes": "window picker retry; generic largest-window target; WGC window/monitor capture"
+    },
+    {
+      "version": "13.5.2.589646525",
+      "status": "verified",
+      "tested": "2026-12-05",
+      "notes": "window picker retry; WGC window/monitor capture"
+    }
+  ],
+  "helper_anchors": {
+    "target_window": "largest visible top-level Chrome_WidgetWin_ window >= 700x400",
+    "picker_labels": [
+      "选择窗口（请保持窗口打开并放于桌面上）",
+      "选择窗口（请保持窗口打开）",
+      "选择窗口",
+      "请选择窗口",
+      "选择要共享的窗口"
+    ],
+    "target_window_retry_ms": 600000
+  },
+  "upgrade_mode": "Run python3 tools/felix_live.py patch --root <dir> after reinstalling the launcher; the payload and launcher are refreshed while the runner, prefix and installed client are kept."
 }

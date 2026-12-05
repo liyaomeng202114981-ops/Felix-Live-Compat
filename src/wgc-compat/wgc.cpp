@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright 2026 Felix Li, with OpenAI Codex assistance.
 #include "d3d.h"
+#include "dbg.h"
 #include "dmabuf/reader.h"
 
 #include <algorithm>
 #include <condition_variable>
+#include <cstdarg>
+#include <io.h>
 #include <memory>
 
 namespace wgc {
@@ -149,6 +152,7 @@ class CaptureFrame final : public Object<CaptureFrame, Frame, Closable> {
     ComPtr<D3DSurface> surface_;
     const Size content_;
     const TimeSpan time_;
+    unsigned long long surface_gets_ = 0;
 public:
     static constexpr wchar_t name[] = L"Windows.Graphics.Capture.Direct3D11CaptureFrame";
     CaptureFrame(D3DSurface *surface, Size content, TimeSpan time)
@@ -157,6 +161,9 @@ public:
         if (!out) return E_POINTER;
         *out = nullptr;
         std::lock_guard lock(mutex_);
+        if (++surface_gets_ <= 3 || surface_gets_ % 600 == 0)
+            dbg("frame.get_Surface count=%llu open=%d",
+                (unsigned long long)surface_gets_, surface_ != nullptr);
         return surface_ ? surface_.CopyTo(out) : RO_E_CLOSED;
     }
     HRESULT STDMETHODCALLTYPE get_ContentSize(Size *out) override {
@@ -244,6 +251,187 @@ ComPtr<Frame> frame_from_texture(ID3D11Texture2D *texture, Size content) {
     return frame;
 }
 
+// 决定性探针：通过 D3D11/DXVK 自己的路径回读刚被 native 写入的纹理，
+// 区分“native 写的内容对 D3D11 不可见”与“SDK 上层绑定问题”。
+void d3d11_probe_once(ID3D11Device *device, ID3D11Texture2D *texture) {
+    static long fired = 0;
+    if (fired >= 3) return;
+    D3D11_TEXTURE2D_DESC td{};
+    texture->GetDesc(&td);
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.MiscFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device->CreateTexture2D(&sd, nullptr, &staging))) return;
+    ComPtr<ID3D11DeviceContext> ctx;
+    device->GetImmediateContext(&ctx);
+    ctx->CopyResource(staging.Get(), texture);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return;
+    const auto *px = static_cast<const unsigned char *>(map.pData);
+    const auto at = [&](UINT x, UINT y) -> const unsigned char * {
+        return px + y * map.RowPitch + x * 4;
+    };
+    const auto p0 = at(td.Width / 2, td.Height / 2);
+    const auto p1 = at(td.Width / 4, td.Height / 4);
+    const auto p2 = at(td.Width * 3 / 4, td.Height * 3 / 4);
+    ++fired;
+    dbg("D3D11_PROBE bgra=%02x%02x%02x%02x,%02x%02x%02x%02x,%02x%02x%02x%02x",
+        p0[0], p0[1], p0[2], p0[3], p1[0], p1[1], p1[2], p1[3],
+        p2[0], p2[1], p2[2], p2[3]);
+    ctx->Unmap(staging.Get(), 0);
+}
+
+// 跨线程探针：模拟渲染线程——在独立线程、延迟后经同一设备的 immediate context 回读。
+struct CrossReader {
+    ID3D11Device *device;
+    ID3D11Texture2D *texture;
+    unsigned w, h;
+};
+static DWORD WINAPI cross_thread(LPVOID p) {
+    auto *r = static_cast<CrossReader *>(p);
+    Sleep(50);  // 确保采集线程已离开、模拟渲染时刻
+    D3D11_TEXTURE2D_DESC td{};
+    r->texture->GetDesc(&td);
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.MiscFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(r->device->CreateTexture2D(&sd, nullptr, &staging))) { delete r; return 0; }
+    ComPtr<ID3D11DeviceContext> ctx;
+    r->device->GetImmediateContext(&ctx);
+    ctx->CopyResource(staging.Get(), r->texture);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) { delete r; return 0; }
+    const auto *px = static_cast<const unsigned char *>(map.pData);
+    const auto *q = px + (r->h / 2) * map.RowPitch + (r->w / 2) * 4;
+    dbg("XTHREAD_PROBE bgra=%02x%02x%02x%02x", q[0], q[1], q[2], q[3]);
+    ctx->Unmap(staging.Get(), 0);
+    delete r;
+    return 0;
+}
+void cross_thread_probe_once(ID3D11Device *device, ID3D11Texture2D *texture) {
+    static long fired = 0;
+    if (fired >= 3) return;
+    ++fired;
+    D3D11_TEXTURE2D_DESC td{};
+    texture->GetDesc(&td);
+    auto *r = new CrossReader{device, texture, td.Width, td.Height};
+    device->AddRef(); texture->AddRef();
+    HANDLE th = CreateThread(nullptr, 0, cross_thread, r, 0, nullptr);
+    if (th) CloseHandle(th);
+    else { device->Release(); texture->Release(); delete r; }
+}
+void srv_probe_once(ID3D11Device *device, ID3D11Texture2D *texture) {
+    static long fired = 0;
+    if (fired >= 1) return;
+    using pD3DCompile = HRESULT(WINAPI *)(LPCVOID, SIZE_T, LPCSTR, const void *, void *,
+        LPCSTR, LPCSTR, UINT, UINT, void *, void *);
+    HMODULE hc = LoadLibraryW(L"d3dcompiler_47.dll");
+    if (!hc) { dbg("SRV_PROBE no d3dcompiler"); return; }
+    auto compile = reinterpret_cast<pD3DCompile>(GetProcAddress(hc, "D3DCompile"));
+    if (!compile) { dbg("SRV_PROBE no D3DCompile"); return; }
+    static const char vs_src[] =
+        "struct VOut { float4 pos:SV_Position; float2 uv:TEXCOORD; };"
+        "VOut main(uint id:SV_VertexID){ VOut o;"
+        "o.uv=float2((id<<1)&2,id&2);"
+        "o.pos=float4(o.uv*float2(2,-2)+float2(-1,1),0,1); return o; }";
+    static const char ps_src[] =
+        "Texture2D tex:register(t0); SamplerState smp:register(s0);"
+        "struct VOut { float4 pos:SV_Position; float2 uv:TEXCOORD; };"
+        "float4 main(VOut i):SV_Target { return tex.Sample(smp,i.uv); }";
+    ComPtr<ID3DBlob> vsb, psb, err;
+    ID3DBlob *vs_raw = nullptr, *ps_raw = nullptr, *err_raw = nullptr;
+    auto hr = compile(vs_src, sizeof(vs_src), "vs", nullptr, nullptr, "main", "vs_5_0", 0, 0,
+                      reinterpret_cast<void **>(&vs_raw), &err_raw);
+    vsb = vs_raw;
+    if (err_raw) err = err_raw;
+    if (FAILED(hr)) { dbg("SRV_PROBE vs compile fail %s", err ? (char*)err->GetBufferPointer() : ""); return; }
+    err_raw = nullptr;
+    hr = compile(ps_src, sizeof(ps_src), "ps", nullptr, nullptr, "main", "ps_5_0", 0, 0,
+                 reinterpret_cast<void **>(&ps_raw), &err_raw);
+    psb = ps_raw;
+    if (err_raw) err = err_raw;
+    if (FAILED(hr)) { dbg("SRV_PROBE ps compile fail"); return; }
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    if (FAILED(device->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs)) ||
+        FAILED(device->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps))) {
+        dbg("SRV_PROBE shader create fail"); return;
+    }
+    // 帧纹理 SRV
+    ComPtr<ID3D11ShaderResourceView> srv;
+    if (FAILED(device->CreateShaderResourceView(texture, nullptr, &srv))) {
+        dbg("SRV_PROBE CreateSRV fail"); return;
+    }
+    D3D11_TEXTURE2D_DESC td{};
+    texture->GetDesc(&td);
+    // 渲染目标
+    D3D11_TEXTURE2D_DESC rd = td;
+    rd.Usage = D3D11_USAGE_DEFAULT;
+    rd.BindFlags = D3D11_BIND_RENDER_TARGET;
+    rd.MiscFlags = 0;
+    rd.CPUAccessFlags = 0;
+    ComPtr<ID3D11Texture2D> rtt;
+    if (FAILED(device->CreateTexture2D(&rd, nullptr, &rtt))) { dbg("SRV_PROBE CreateRTT fail"); return; }
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(device->CreateRenderTargetView(rtt.Get(), nullptr, &rtv))) { dbg("SRV_PROBE CreateRTV fail"); return; }
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> sampler;
+    if (FAILED(device->CreateSamplerState(&sd, &sampler))) { dbg("SRV_PROBE CreateSampler fail"); return; }
+    ComPtr<ID3D11DeviceContext> ctx;
+    device->GetImmediateContext(&ctx);
+    ID3D11RenderTargetView *prev_rtv = nullptr;
+    ID3D11DepthStencilView *prev_dsv = nullptr;
+    ctx->OMGetRenderTargets(1, &prev_rtv, &prev_dsv);
+    ComPtr<ID3D11ShaderResourceView> prev_srv;
+    ComPtr<ID3D11SamplerState> prev_smp;
+    ctx->PSGetShaderResources(0, 1, &prev_srv);
+    ctx->PSGetSamplers(0, 1, &prev_smp);
+    ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+    ctx->VSSetShader(vs.Get(), nullptr, 0);
+    ctx->PSSetShader(ps.Get(), nullptr, 0);
+    ctx->PSSetShaderResources(0, 1, srv.GetAddressOf());
+    ctx->PSSetSamplers(0, 1, sampler.GetAddressOf());
+    const D3D11_VIEWPORT vp{0, 0, static_cast<float>(td.Width), static_cast<float>(td.Height), 0, 1};
+    ctx->RSSetViewports(1, &vp);
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->Draw(3, 0);
+    // 回读
+    D3D11_TEXTURE2D_DESC sd2 = td;
+    sd2.Usage = D3D11_USAGE_STAGING;
+    sd2.BindFlags = 0;
+    sd2.MiscFlags = 0;
+    sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device->CreateTexture2D(&sd2, nullptr, &staging))) { dbg("SRV_PROBE staging fail"); return; }
+    ctx->CopyResource(staging.Get(), rtt.Get());
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) { dbg("SRV_PROBE map fail"); return; }
+    const auto *px = static_cast<const unsigned char *>(map.pData);
+    const auto at = [&](UINT x, UINT y) { return px + y * map.RowPitch + x * 4; };
+    const auto p0 = at(td.Width / 2, td.Height / 2);
+    const auto p1 = at(td.Width / 4, td.Height / 4);
+    ++fired;
+    dbg("SRV_PROBE bgra=%02x%02x%02x%02x,%02x%02x%02x%02x",
+        p0[0], p0[1], p0[2], p0[3], p1[0], p1[1], p1[2], p1[3]);
+    ctx->Unmap(staging.Get(), 0);
+    // 恢复
+    ctx->OMSetRenderTargets(1, &prev_rtv, prev_dsv);
+    ID3D11ShaderResourceView *s = prev_srv.Get();
+    ID3D11SamplerState *m = prev_smp.Get();
+    ctx->PSSetShaderResources(0, 1, &s);
+    ctx->PSSetSamplers(0, 1, &m);
+    if (prev_dsv) prev_dsv->Release();
+    if (prev_rtv) prev_rtv->Release();
+}
+
 ComPtr<Frame> texture_from_window(HWND window, ID3D11Device *device, Size buffer) {
     const Size content = client_size(window);
     if (IsIconic(window) || !valid_size(content)) return {};
@@ -314,6 +502,7 @@ class CapturePool final : public Object<CapturePool, FramePool, Closable> {
     UINT64 generation_{0};
     std::atomic<UINT64> pulled_{0};
     bool session_created_{false}, running_{false}, closed_{false};
+    UINT64 debug_published_{0};
     Events<FramePool> arrived_;
 
     static DWORD WINAPI entry(void *value) {
@@ -372,7 +561,12 @@ class CapturePool final : public Object<CapturePool, FramePool, Closable> {
                     GpuWorkTiming work;
                     const bool ready = gpu.read(device.Get(), texture_description(size), texture, content, work);
                     if (trace) timing.add(work, ready);
-                    if (ready) frame = frame_from_texture(texture.Get(), content);
+                    if (ready) {
+                        d3d11_probe_once(device.Get(), texture.Get());
+                        srv_probe_once(device.Get(), texture.Get());
+                        cross_thread_probe_once(device.Get(), texture.Get());
+                        frame = frame_from_texture(texture.Get(), content);
+                    }
                 } else {
                     const auto started = trace ? CaptureClock::now() : CaptureClock::time_point{};
                     frame = texture_from_window(window, device.Get(), size);
@@ -403,6 +597,9 @@ class CapturePool final : public Object<CapturePool, FramePool, Closable> {
                         timing.replaced += latest_ ? 1 : 0;
                     }
                     latest_ = std::move(frame);
+                    if ((++debug_published_ % 30) == 0)
+                        dbg("published #%llu subscribers=%zu",
+                            (unsigned long long)debug_published_, arrived_.subscriber_count());
                 }
                 lock.unlock();
                 if (delivered) arrived_.invoke(this);
@@ -431,6 +628,7 @@ public:
         target_ = target;
         running_ = true;
         AddRef();
+        dbg("pool start target source=%u size=%dx%d", target->source(), size_.Width, size_.Height);
         HANDLE thread = CreateThread(nullptr, 0, entry, this, 0, nullptr);
         if (!thread) {
             const DWORD error = GetLastError();
@@ -487,6 +685,7 @@ public:
         if (closed_) return RO_E_CLOSED;
         *out = latest_.Detach();
         if (*out) ++pulled_;
+        dbg("TryGetNextFrame -> %s", *out ? "frame" : "null");
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_DispatcherQueue(IInspectable **out) override {
@@ -495,8 +694,12 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE add_FrameArrived(Handler<FramePool> *handler, EventRegistrationToken *token) override {
+        dbg("add_FrameArrived ENTRY handler=%p", reinterpret_cast<void *>(handler));
         std::lock_guard gate(delivery_);
-        return closed_ ? RO_E_CLOSED : arrived_.add(handler, token);
+        if (closed_) return RO_E_CLOSED;
+        const HRESULT result = arrived_.add(handler, token);
+        dbg("add_FrameArrived result=%#lx subscribers=%zu", (unsigned long)result, arrived_.subscriber_count());
+        return result;
     }
     HRESULT STDMETHODCALLTYPE remove_FrameArrived(EventRegistrationToken token) override {
         return arrived_.remove(token);
@@ -514,8 +717,11 @@ public:
     ~CaptureSession() { Close(); }
     HRESULT STDMETHODCALLTYPE StartCapture() override {
         if (closed_) return RO_E_CLOSED;
+        dbg("CaptureSession.StartCapture session=%p pool=%p",
+            static_cast<void *>(this), static_cast<void *>(pool_.Get()));
         const HRESULT result = pool_->start(item_.Get());
         if (closed_) pool_->stop();
+        dbg("CaptureSession.StartCapture result=%#lx", (unsigned long)result);
         return result;
     }
     HRESULT STDMETHODCALLTYPE Close() override {
@@ -547,6 +753,9 @@ HRESULT CapturePool::CreateCaptureSession(Item *item, Session **out) {
     *out = new (std::nothrow) CaptureSession(this, target.Get());
     if (!*out) return E_OUTOFMEMORY;
     session_created_ = true;
+    dbg("CreateCaptureSession pool=%p item_target=%p session=%p",
+        static_cast<void *>(this), static_cast<void *>(target.Get()),
+        static_cast<void *>(*out));
     return S_OK;
 }
 
@@ -598,6 +807,7 @@ public:
     HRESULT STDMETHODCALLTYPE Create(D3DDevice *, PixelFormat, INT32, Size, FramePool **out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
+        dbg("PoolFactory.Create (dispatcher) -> E_NOTIMPL");
         // The dispatcher-bound overload requires a DispatcherQueue implementation.
         return E_NOTIMPL;
     }
@@ -605,11 +815,21 @@ public:
                                                  Size size, FramePool **out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
-        if (format != Bgra8 || !valid_size(size) || count <= 0) return E_INVALIDARG;
+        dbg("CreateFreeThreaded ENTER format=%d count=%d size=%dx%d",
+            static_cast<int>(format), count, size.Width, size.Height);
+        if (format != Bgra8 || !valid_size(size) || count <= 0) {
+            dbg("CreateFreeThreaded invalid args");
+            return E_INVALIDARG;
+        }
         ComPtr<ID3D11Device> inner;
         const HRESULT result = unwrap_device(device, inner.GetAddressOf());
-        if (FAILED(result)) return result;
-        *out = new (std::nothrow) CapturePool(inner.Get(), size);
+        if (FAILED(result)) {
+            dbg("CreateFreeThreaded unwrap_device failed hr=%#lx", (unsigned long)result);
+            return result;
+        }
+        auto *pool = new (std::nothrow) CapturePool(inner.Get(), size);
+        dbg("CreateFreeThreaded pool=%p", static_cast<void *>(pool));
+        *out = pool;
         return *out ? S_OK : E_OUTOFMEMORY;
     }
 };

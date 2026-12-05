@@ -4,7 +4,7 @@
 """Transparent resize grips and move strip for the official client window."""
 import argparse, fcntl, json, os, select, signal, time
 from pathlib import Path
-from Xlib import X, Xatom, Xcursorfont, display, error, protocol
+from Xlib import X, Xatom, display, error, protocol
 
 MAIN_CLASS = "直播伴侣".encode()
 
@@ -32,12 +32,8 @@ class Grips:
         self.original_min=None; self.applied_min=None; self.watched_pid=None; self.last_keepalive=0
         self.last_geometry=None; self.last_scan=0; self.pending=None; self.last_click=None
         self.running=True; self.last_seen=time.monotonic(); self.logfile=open(args.log,'a',buffering=1)
-        self.cursors={}; self.font=self.d.open_font('cursor')
-        names=[Xcursorfont.top_left_corner,Xcursorfont.top_side,Xcursorfont.top_right_corner,
-               Xcursorfont.right_side,Xcursorfont.bottom_right_corner,Xcursorfont.bottom_side,
-               Xcursorfont.bottom_left_corner,Xcursorfont.left_side,Xcursorfont.fleur]
-        for direction, glyph in enumerate(names):
-            self.cursors[direction]=self.font.create_glyph_cursor(self.font,glyph,glyph+1,(0,0,0),(65535,65535,65535))
+        # Do not override the pointer shape: this app is frameless and the
+        # original UI never showed a resize cursor on its border.
         self.d.set_error_handler(self.xerror)
         self.root.change_attributes(event_mask=X.PropertyChangeMask|X.SubstructureNotifyMask)
         self.log('start',display=self.d.get_display_name(),full=args.full)
@@ -68,8 +64,14 @@ class Grips:
             g=w.get_geometry()
             if g.width<800 or g.height<500: return None
             hints=self.prop(w,'WM_NORMAL_HINTS',Xatom.WM_SIZE_HINTS)
-            if hints is not None and len(hints)>=9 and (int(hints[7]) or int(hints[8])):
-                return None  # 固定尺寸窗口（companion 镜像窗等）
+            if hints is not None and len(hints)>=9:
+                min_w,min_h=int(hints[5]),int(hints[6])
+                max_w,max_h=int(hints[7]),int(hints[8])
+                # Only reject windows that are truly fixed. A normal resizable
+                # window now carries PMinSize/PMaxSize after the winex11
+                # min/max hints fix, so max != min must stay eligible.
+                if min_w and min_h and min_w==max_w and min_h==max_h:
+                    return None
             return ('live', hex(w.id))
         except (OSError,ValueError,IndexError,error.BadWindow):
             return None
@@ -148,6 +150,18 @@ class Grips:
             except error.BadWindow:continue
         if self.parent:self.destroy()
     def update(self,width,height,maximized):
+        if os.environ.get('FELIX_NO_GRAB','0') == '1':
+            for name, child in list(self.children.items()):
+                try:
+                    if not (child.get_attributes().your_event_mask & X.PointerMotionMask):
+                        child.destroy()
+                        self.children.pop(name, None)
+                        self.directions.pop(child.id, None)
+                        self.boxes.pop(name, None)
+                except error.BadWindow:
+                    self.children.pop(name, None)
+                    self.directions.pop(child.id, None)
+                    self.boxes.pop(name, None)
         boxes=layout(width,height,self.args.full,maximized)
         for name in list(self.children):
             if name not in boxes:
@@ -155,9 +169,10 @@ class Grips:
         for name,(x,y,w,h,direction) in boxes.items():
             if name not in self.children:
                 child=self.parent.create_window(x,y,w,h,0,0,X.InputOnly,X.CopyFromParent,
-                    event_mask=X.StructureNotifyMask,
-                    cursor=self.cursors[direction])
-                child.grab_button(1,X.AnyModifier,False,X.ButtonPressMask|X.ButtonReleaseMask|X.PointerMotionMask,X.GrabModeAsync,X.GrabModeAsync,X.NONE,X.NONE)
+                    event_mask=(X.StructureNotifyMask | X.ButtonPressMask | X.ButtonReleaseMask | X.PointerMotionMask)
+                    if os.environ.get('FELIX_NO_GRAB','0') == '1' else X.StructureNotifyMask)
+                if os.environ.get('FELIX_NO_GRAB','0') != '1':
+                    child.grab_button(1,X.AnyModifier,False,X.ButtonPressMask|X.ButtonReleaseMask|X.PointerMotionMask,X.GrabModeAsync,X.GrabModeAsync,X.NONE,X.NONE)
                 child.set_wm_name('WeGame mouse grip: '+name)
                 self.children[name]=child;self.directions[child.id]=direction
                 child.map();child.configure(stack_mode=X.Above)

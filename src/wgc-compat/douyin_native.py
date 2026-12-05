@@ -78,9 +78,18 @@ def open_owner(directory):
 def relay(mode, payload, directory=None, *, running_owner=False, parent_window=""):
     directory = runtime_dir(directory)
     wait_seconds = 240 if running_owner else 150
-    session = MonitorSession(wait_seconds) if mode == "monitor" else WindowSession(wait_seconds)
+    if mode == "monitor":
+        state_root = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
+        state_dir = state_root / "felix-live-compat" / directory.parent.name
+        state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        token_path = state_dir / "monitor-restore-token"
+    else:
+        token_path = None
+    session = (MonitorSession(wait_seconds, token_path=token_path) if mode == "monitor"
+               else WindowSession(wait_seconds))
     child = None
     owner = None
+    terminating = False
     title_path = directory / "source-title"
     # The running in-app owner is already settled. Keep its initial frame,
     # including when the selected window is idle and sends no updates.
@@ -160,6 +169,8 @@ def relay(mode, payload, directory=None, *, running_owner=False, parent_window="
 
         GLib.timeout_add(200, check_live)
         def terminate():
+            nonlocal terminating
+            terminating = True
             loop.quit()
             return GLib.SOURCE_REMOVE
         GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, terminate)
@@ -177,7 +188,11 @@ def relay(mode, payload, directory=None, *, running_owner=False, parent_window="
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-        session.close()
+        # An explicit Portal Close invalidates the restore token on GNOME 50.
+        # For monitor capture, let the D-Bus connection close the session instead,
+        # so a normal app quit also keeps the token for the next start.
+        if mode != "monitor" and not terminating:
+            session.close()
 
 
 if __name__ == "__main__":

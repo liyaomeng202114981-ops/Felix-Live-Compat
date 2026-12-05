@@ -147,6 +147,8 @@ class MonitorMaterials:
         self.revision = None
         self.known = None
         self.windows = set()
+        self.current_scene = None
+        self.current_monitor_count = 0
         self.added()
 
     def added(self):
@@ -191,7 +193,15 @@ class MonitorMaterials:
         self.known = seen
         self.windows = windows
         self.revision = revision
+        self.current_scene = current
+        self.current_monitor_count = seen.get(current, 0)
         return added
+
+    def prelease_needed(self):
+        # A saved monitor source must have a live lease before the JS visual
+        # runs its first-frame material check, otherwise it is permanently
+        # marked as having no data and never re-evaluated.
+        return self.current_monitor_count > 0
 
 
 def write_atomic(path, text):
@@ -234,6 +244,9 @@ def run_requests(runtime, payload, owner_identity, owner, monitors, parent):
     children = {}
     pending = None
     stopping = False
+    prelease_enabled = os.environ.get("FELIX_WGC_PRE_LEASE", "1") != "0"
+    prelease_done = False
+    monitor_retry_at = None
 
     def stop(_signum, _frame):
         nonlocal stopping
@@ -251,6 +264,8 @@ def run_requests(runtime, payload, owner_identity, owner, monitors, parent):
                     share.closed(runtime, pending == key)
                     if pending == key:
                         pending = None
+                    if share.mode == "monitor" and monitors.current_monitor_count > 0:
+                        monitor_retry_at = time.monotonic() + 2
                     print(f"closed {share.mode} {share.token or ''} exit={share.child.returncode}", flush=True)
                 elif share.token and (share.directory / "cancel").exists():
                     share.cancel()
@@ -262,6 +277,18 @@ def run_requests(runtime, payload, owner_identity, owner, monitors, parent):
             if request.is_file():
                 choice = read_request(request.read_text(encoding="ascii").strip())
                 request.unlink()
+            if (prelease_enabled and not prelease_done and choice is None
+                    and ("monitor", None) not in children
+                    and monitors.prelease_needed()):
+                choice = ("monitor", None)
+                prelease_done = True
+                print("prelease monitor for saved source", flush=True)
+            if (monitor_retry_at is not None and time.monotonic() >= monitor_retry_at
+                    and choice is None and ("monitor", None) not in children
+                    and monitors.current_monitor_count > 0):
+                choice = ("monitor", None)
+                monitor_retry_at = None
+                print("retry monitor capture after stream exit", flush=True)
             if choice and choice not in children:
                 if pending is None:
                     share = start_share(runtime, payload, choice, owner_identity, parent)

@@ -6,6 +6,7 @@ import argparse
 import os
 from pathlib import Path
 import select
+import subprocess
 import sys
 import time
 import threading
@@ -21,6 +22,8 @@ try:
 except ImportError:
     FrameCache = None
 LIVE_FRAMES = os.environ.get('FELIX_LIVE_FRAMES') == '1'
+DWM_PREVIEW = os.environ.get('FELIX_DWM_PREVIEW') == '1'
+DWM_DBUS_PATH = os.environ.get('FELIX_DWM_DBUS', '/org/felix/LiveResize4')
 
 
 def resize_rect(rect, origin, point, direction):
@@ -43,11 +46,14 @@ def resize_rect(rect, origin, point, direction):
 class LiveGrips(base.Grips):
     INTERVAL = 1/60
     FRAME_TIMEOUT = .500
-    INTERVAL_REQUEST = .10
+    # 0 = 每个 tick 都发。不能写成 1/60：与 INTERVAL=1/60 相等时，
+    # 下一次 tick 常因浮点抖动差一点点不满足，实际退化成 30Hz。
+    INTERVAL_REQUEST = 0.0
     FINAL_TIMEOUT = .900
 
     def __init__(self, args):
         self.drag = self.cache = self.preview = None
+        self.dwm_pid = None
         self.background = 0
         self.pointer_owned = self.escape_registered = False
         self.next_tick = 0.0
@@ -56,6 +62,10 @@ class LiveGrips(base.Grips):
 
     def _geometry(self):
         g = self.parent.get_geometry()
+        # Xlib translates from the destination back into this window here;
+        # root->parent is the absolute origin (parent->root gives a negative
+        # border offset).  Keep the absolute origin so a resize never turns
+        # into an accidental move.
         p = self.root.translate_coords(self.parent, 0, 0)
         return p.x, p.y, g.width, g.height
 
@@ -93,16 +103,44 @@ class LiveGrips(base.Grips):
         return False
 
     def _request(self, rect):
-        self.message('_NET_MOVERESIZE_WINDOW', [0x1F0A] + [n & 0xffffffff for n in rect])
+        # A client-side ConfigureWindow is deliberately used instead of
+        # _NET_MOVERESIZE_WINDOW: the latter starts a WM interactive resize,
+        # which makes Wine/CEF emit WM_ENTERSIZEMOVE and defer layout until the
+        # button is released.  Direct configure still produces WM_SIZE on
+        # every tick, so CEF can reflow while the pointer moves.
+        direction = self.drag.get('direction') if self.drag else 4
+        if direction in (0, 1, 2, 6, 7):
+            # Left/top edges need the origin to move with the opposite edge.
+            self.parent.configure(x=rect[0], y=rect[1], width=rect[2], height=rect[3])
+        else:
+            # Right/bottom edges: resize in place.  Sending x/y here is what
+            # turned every tick into a move+resize and kept CEF from reflowing.
+            self.parent.configure(width=rect[2], height=rect[3])
         self.d.flush()
+        nudge = os.environ.get('FELIX_DAMAGE_NUDGE', '0')
+        if nudge != '0':
+            try:
+                # XWayland/Wine can resize the X window without emitting damage
+                # for the newly exposed region; create an Expose so Mutter repaints.
+                old = self.drag.get('sent') if self.drag else None
+                if nudge == '2' and old and rect[2] >= old[2] and rect[3] >= old[3]:
+                    if rect[2] > old[2]:
+                        self.parent.clear_area(old[2], 0, rect[2] - old[2], rect[3], True)
+                    if rect[3] > old[3]:
+                        self.parent.clear_area(0, old[3], rect[2], rect[3] - old[3], True)
+                else:
+                    self.parent.clear_area(max(0, rect[2] - 1), max(0, rect[3] - 1), 1, 1, True)
+                self.d.flush()
+            except Exception as exc:
+                self.log('damage_nudge_failed', error=str(exc))
         self.drag['sent'], self.drag['sent_at'], self.drag['waiting'] = rect, time.monotonic(), True
-        self.log('resize_request',rectangle=rect)
+        self.log('resize_request',rectangle=rect,direct=True)
 
     def _show(self, rect):
         if not self.drag['preview']:
             return
         last = self.drag.get('shown')
-        if not last or abs(rect[2]-last[2]) >= 16 or abs(rect[3]-last[3]) >= 16 or rect[:2] != last[:2]:
+        if not last or abs(rect[2]-last[2]) >= 1 or abs(rect[3]-last[3]) >= 1 or rect[:2] != last[:2]:
             self.drag['shown'] = rect
             try:
                 ch = [w.id for w in self.root.query_tree().children]
@@ -141,6 +179,8 @@ class LiveGrips(base.Grips):
 
     def _cleanup(self, reason, escape_event=None):
         drag, self.drag = self.drag, None
+        if drag and drag.get('dwm'):
+            self._dwm_call('End', drag.get('dwm_pid'))
         def safely(fn):
             try:
                 fn()
@@ -181,7 +221,38 @@ class LiveGrips(base.Grips):
         except error.XError:
             pass
 
+    def _min_size(self):
+        hints = self.prop(self.parent, 'WM_NORMAL_HINTS', Xatom.WM_SIZE_HINTS)
+        if hints is None or len(hints) < 9:
+            return 1, 1
+        flags = int(hints[0])
+        if flags & 16:  # PMinSize
+            return max(1, int(hints[5])), max(1, int(hints[6]))
+        return 1, 1
+
+    def _clamp_target(self):
+        if not self.drag:
+            return
+        x, y, w, h = self.drag['target']
+        mw, mh = self.drag.get('min_size', (1, 1))
+        w, h = max(mw, w), max(mh, h)
+        ox, oy, ow, oh = self.drag['original']
+        d = self.drag['direction']
+        if d in (0, 6, 7):
+            x = ox + ow - w
+        if d in (0, 1, 2):
+            y = oy + oh - h
+        self.drag['target'] = (x, y, w, h)
+
     def begin_drag(self, event, direction):
+        # Let Mutter own the interactive resize.  Its own resize path is the
+        # only one that updates the compositor actor continuously while the
+        # pointer moves; the old client-side _NET_MOVERESIZE_WINDOW pacing
+        # only became visible when the button was released.
+        if os.environ.get('FELIX_NATIVE_RESIZE', '0') == '1':
+            self.log('native_resize', direction=direction,
+                     x=event.root_x, y=event.root_y, window=hex(self.parent.id))
+            return super().begin_drag(event, direction)
         if self.drag or self.cache or self.preview:
             self._cleanup('superseded_gesture')
         if direction == 8 or FrameCache is None:
@@ -205,22 +276,56 @@ class LiveGrips(base.Grips):
             self.d.sync()
             if failures:
                 raise RuntimeError('Cannot register Escape on the main window')
-            status = self.parent.grab_pointer(False,
-                X.ButtonPressMask | X.ButtonReleaseMask | X.PointerMotionMask,
-                X.GrabModeAsync, X.GrabModeAsync, X.NONE, self.cursors[direction], event.time)
-            if status != X.GrabSuccess:
-                raise RuntimeError('Cannot acquire resize pointer grab')
-            self.pointer_owned = True
+            if os.environ.get('FELIX_NO_GRAB', '0') == '1':
+                self.pointer_owned = False
+            else:
+                status = self.parent.grab_pointer(False,
+                    X.ButtonPressMask | X.ButtonReleaseMask | X.PointerMotionMask,
+                    X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE, event.time)
+                if status != X.GrabSuccess:
+                    raise RuntimeError('Cannot acquire resize pointer grab')
+                self.pointer_owned = True
             now = time.monotonic()
             self.drag = dict(original=rect, origin=(event.root_x, event.root_y),
                 target=rect, sent=rect, sent_at=now, waiting=False,
                 direction=direction, started=now, finishing=0.0,
-                preview=PREVIEW and not self._overlapping_window_above(rect))
+                min_size=self._min_size(),
+                preview=PREVIEW and not DWM_PREVIEW and not self._overlapping_window_above(rect))
+            self.drag['dwm'] = DWM_PREVIEW
+            if DWM_PREVIEW:
+                self.drag['dwm_pid'] = self._dwm_window_pid()
+                if not self._dwm_call('Begin', self.drag['dwm_pid']):
+                    self.drag['dwm'] = False
+                    self.drag['preview'] = PREVIEW and not self._overlapping_window_above(rect)
+                    self.log('dwm_fallback_internal', preview=self.drag['preview'])
             self.next_tick = now
-            self.log('resize_start',direction=direction,rectangle=rect,preview=self.drag['preview'])
+            self.log('resize_start',direction=direction,rectangle=rect,preview=self.drag['preview'],dwm=DWM_PREVIEW)
         except Exception as exc:
             self.log('resize_failure',error=str(exc))
             self._fallback(direction, 'initialization_failed')
+
+    def _dwm_window_pid(self):
+        try:
+            prop = self.prop(self.parent, '_NET_WM_PID', Xatom.CARDINAL)
+            return int(prop[0]) if prop else None
+        except Exception:
+            return None
+
+    def _dwm_call(self, action, pid):
+        if not DWM_PREVIEW or not pid:
+            return
+        try:
+            proc = subprocess.run(['gdbus', 'call', '--session', '--dest', 'org.gnome.Shell',
+                                   '--object-path', DWM_DBUS_PATH, '--method',
+                                   'org.felix.LiveResize.' + action, str(int(pid))],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=0.6)
+            ok = proc.returncode == 0
+            self.log('dwm_dbus', action=action, pid=pid, path=DWM_DBUS_PATH, ok=ok)
+            return ok
+        except Exception as exc:
+            self.log('dwm_dbus_failed', action=action, error=str(exc))
+            return False
 
     def _enforce_final(self, rect):
         """松手后应用/客户端可能把尺寸改回去（Wine 重排时序）；250ms 后校验并补发一次。"""
@@ -254,6 +359,7 @@ class LiveGrips(base.Grips):
             return
         self.drag['target'] = resize_rect(self.drag['original'], self.drag['origin'],
                                          (x, y), self.drag['direction'])
+        self._clamp_target()
         want = (self.drag['target'][2], self.drag['target'][3])
         if want != self.drag.get('want'):
             self.drag['want'] = want
@@ -315,8 +421,11 @@ class LiveGrips(base.Grips):
                 return
             self.drag['target'] = resize_rect(self.drag['original'], self.drag['origin'],
                 (point.root_x, point.root_y), direction)
+            self._clamp_target()
             # 拖拽期用「活帧」刷新覆盖层：应用自身也在重排/播放预览，冻结帧会显得不同步（闪）
-            if LIVE_FRAMES and now - self.drag.get('cap_at', 0) >= 0.06:
+            # --paced-only 时 preview 为 False：不要为了不显示的覆盖层抓整窗，
+            # XGetImage 会阻塞事件循环，把 resize 请求频率压到 ~15Hz。
+            if LIVE_FRAMES and self.drag.get('preview') and now - self.drag.get('cap_at', 0) >= 0.06:
                 self.drag['cap_at'] = now
                 try:
                     self.cache.capture(self.parent)

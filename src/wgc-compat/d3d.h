@@ -2,7 +2,9 @@
 // Copyright 2026 Felix Li, with OpenAI Codex assistance.
 #pragma once
 #include "com.h"
+#include "dbg.h"
 #include <dxgi1_3.h>
+#include <intrin.h>
 
 namespace wgc {
 class Device final : public Object<Device, D3DDevice, DxgiAccess, Closable> {
@@ -54,7 +56,23 @@ public:
         if (!out) return E_POINTER;
         *out = nullptr;
         std::lock_guard lock(mutex_);
-        return surface_ ? surface_->QueryInterface(iid, out) : RO_E_CLOSED;
+        if (!surface_) return RO_E_CLOSED;
+        char tag[9];
+        dbg_guid(tag, iid);
+        static long seen[16] = {0};
+        long idx = (iid.Data1 & 0xf);
+        const HRESULT qr = surface_->QueryInterface(iid, out);
+        static long ret_logged = 0;
+        if (ret_logged < 60) {
+            ++ret_logged;
+            dbg("Surface.GetInterface caller=%p", __builtin_return_address(0));
+        }
+        if (seen[idx] < 3) {
+            ++seen[idx];
+            dbg("Surface.GetInterface iid=%s d1=%#lx d2=%#x d3=%#x hr=%#lx",
+                tag, iid.Data1, iid.Data2, iid.Data3, (unsigned long)qr);
+        }
+        return qr;
     }
     HRESULT STDMETHODCALLTYPE Close() override {
         std::lock_guard lock(mutex_);

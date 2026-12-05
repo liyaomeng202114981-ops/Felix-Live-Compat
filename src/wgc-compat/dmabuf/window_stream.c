@@ -226,6 +226,16 @@ static int deliver_frame(struct capture *state, struct pw_buffer *buffer, const 
     } else if (result > 0) {
         if (++state->successes % 120 == 1)
             printf("GPU_LEASES %u %ux%u\n", state->successes, frame->crop_width, frame->crop_height);
+        if (state->successes == 1) {
+            int probe_fd = fcntl(buffer->buffer->datas[0].fd, F_DUPFD_CLOEXEC, 3);
+            uint32_t sample[3] = {0, 0, 0};
+            if (probe_fd >= 0) {
+                if (!gpu_sample(&state->gpu, probe_fd, frame, sample))
+                    printf("CONTENT_PROBE rgb=%06x,%06x,%06x\n",
+                           sample[0], sample[1], sample[2]);
+                close(probe_fd);
+            }
+        }
         if (state->lease_path) {
             FILE *file = fopen(state->lease_path, "w");
             if (file && !fclose(file)) state->lease_path = NULL;

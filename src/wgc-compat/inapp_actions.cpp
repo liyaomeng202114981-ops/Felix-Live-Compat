@@ -13,12 +13,18 @@
 #include "dmabuf/protocol.h"
 
 namespace {
-constexpr wchar_t title[] = L"直播伴侣";
-constexpr wchar_t picker_label[] = L"选择窗口（请保持窗口打开并放于桌面上）";
+constexpr const wchar_t *picker_labels[] = {
+    L"选择窗口（请保持窗口打开并放于桌面上）",
+    L"选择窗口（请保持窗口打开）",
+    L"选择窗口",
+    L"请选择窗口",
+    L"选择要共享的窗口",
+};
 constexpr const wchar_t *tray_labels[] = {
     L"打开直播伴侣", L"重置直播伴侣窗口", L"退出直播伴侣"
 };
 DWORD target_pid{};
+ULONGLONG target_area{};
 IUIAutomation *automation{};
 IUIAutomationCondition *all_elements{};
 FILE *audit{};
@@ -33,15 +39,22 @@ void report(const char *message) {
 }
 
 BOOL CALLBACK find_target(HWND window, LPARAM) {
-    wchar_t name[64]{}, cls[64]{};
+    wchar_t cls[64]{};
     RECT rect{};
     if (!IsWindowVisible(window) || !GetWindowRect(window, &rect) ||
         rect.right - rect.left < 700 || rect.bottom - rect.top < 400 ||
-        !GetWindowTextW(window, name, ARRAYSIZE(name)) || wcscmp(name, title) ||
         !GetClassNameW(window, cls, ARRAYSIZE(cls)) || wcsncmp(cls, L"Chrome_WidgetWin_", 17))
         return TRUE;
-    GetWindowThreadProcessId(window, &target_pid);
-    return FALSE;
+    // App updates may change the title or add another Chromium window. Choose
+    // the largest visible top-level Chromium surface instead of matching text.
+    const ULONGLONG area = static_cast<ULONGLONG>(rect.right - rect.left) *
+                           static_cast<ULONGLONG>(rect.bottom - rect.top);
+    if (area <= target_area) return TRUE;
+    DWORD pid{};
+    if (!GetWindowThreadProcessId(window, &pid) || !pid) return TRUE;
+    target_pid = pid;
+    target_area = area;
+    return TRUE;
 }
 
 bool belongs(HWND window) {
@@ -81,7 +94,9 @@ BOOL CALLBACK find_picker(HWND window, LPARAM parameter) {
         item->get_CurrentName(&name);
         item->get_CurrentControlType(&type);
         item->get_CurrentBoundingRectangle(&box);
-        if (name && !wcscmp(name, picker_label)) is_picker = true;
+        if (name)
+            for (const auto *picker_label : picker_labels)
+                if (!wcscmp(name, picker_label)) is_picker = true;
         if (type == UIA_ComboBoxControlTypeId ||
             (name && !wcscmp(name, L"请选择") && !found.input.right))
             found.input = box;
@@ -271,7 +286,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     const std::wstring prefix = std::wstring(filename ? filename + 1 : image) + L" ";
     audit = _wfopen((base + L"\\actions.log").c_str(), L"a");
     if (audit) setvbuf(audit, nullptr, _IONBF, 0);
-    EnumWindows(find_target, 0);
+    const ULONGLONG target_deadline = GetTickCount64() + 600000;
+    do {
+        target_pid = 0;
+        target_area = 0;
+        EnumWindows(find_target, 0);
+        if (target_pid) break;
+        Sleep(200);
+    } while (GetTickCount64() < target_deadline);
     report(target_pid ? "companion window found" : "companion window unavailable");
     if (!target_pid) return 3;
     const auto result = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,

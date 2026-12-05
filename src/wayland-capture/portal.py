@@ -22,9 +22,16 @@ class CaptureError(RuntimeError):
 class ScreenCastSession:
     source_type = None
     source_name = ""
-    def __init__(self, wait_seconds):
+    def __init__(self, wait_seconds, token_path=None):
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.wait_seconds = wait_seconds
+        self.token_path = token_path
+        self.restore_token = None
+        if token_path is not None:
+            try:
+                self.restore_token = token_path.read_text(encoding="ascii").strip() or None
+            except OSError:
+                pass
         self.handle = None
         self.subscription = None
         self.closed_by_portal = False
@@ -91,12 +98,24 @@ class ScreenCastSession:
             DEST, SESSION, "Closed", self.handle, None, Gio.DBusSignalFlags.NONE,
             self.on_closed,
         )
-        self.request("SelectSources", (self.handle,), {
+        source_options = {
             "types": GLib.Variant("u", self.source_type),
             "multiple": GLib.Variant("b", False),
-        })
+            "persist_mode": GLib.Variant("u", 2),
+        }
+        if self.restore_token:
+            source_options["restore_token"] = GLib.Variant("s", self.restore_token)
+        self.request("SelectSources", (self.handle,), source_options)
         print(f"SELECT {self.source_name}: {title}", flush=True)
-        streams = self.request("Start", (self.handle, parent_window), {}, self.wait_seconds).get("streams", [])
+        started = self.request("Start", (self.handle, parent_window), {}, self.wait_seconds)
+        restore_token = started.get("restore_token")
+        if restore_token and self.token_path is not None:
+            try:
+                self.token_path.write_text(restore_token + "\n", encoding="ascii")
+                self.token_path.chmod(0o600)
+            except OSError:
+                pass
+        streams = started.get("streams", [])
         if len(streams) != 1:
             raise CaptureError(f"Expected one authorized source, received {len(streams)} streams")
         node, properties = streams[0]

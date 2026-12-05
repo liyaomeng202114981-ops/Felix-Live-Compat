@@ -8,6 +8,7 @@
 #include <inttypes.h>
 #include <poll.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -212,6 +213,55 @@ static int lease_image(Consumer *state, VkImage *source)
     return 0;
 }
 
+static void target_probe_once(const struct gpu *gpu, VkImage target_image, uint32_t width, uint32_t height)
+{
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkResult result = VK_SUCCESS;
+    const VkBufferCreateInfo buffer_desc = {
+        .sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size=12,
+        .usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT, .sharingMode=VK_SHARING_MODE_EXCLUSIVE};
+    if ((result = vkCreateBuffer(gpu->device, &buffer_desc, NULL, &buffer))) goto done;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(gpu->device, buffer, &req);
+    uint32_t index = 0;
+    VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    for (uint32_t i = 0; i < gpu->memory.memoryTypeCount; ++i)
+        if ((req.memoryTypeBits & (1u << i)) &&
+            (gpu->memory.memoryTypes[i].propertyFlags & want) == want) { index = i; break; }
+    const VkMemoryAllocateInfo alloc = {.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize=req.size, .memoryTypeIndex=index};
+    if ((result = vkAllocateMemory(gpu->device, &alloc, NULL, &memory))) goto done;
+    if ((result = vkBindBufferMemory(gpu->device, buffer, memory, 0))) goto done;
+    VkCommandBuffer cb;
+    const VkCommandBufferAllocateInfo cb_alloc = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool=gpu->pool, .level=VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount=1};
+    if ((result = vkAllocateCommandBuffers(gpu->device, &cb_alloc, &cb))) goto done;
+    const VkCommandBufferBeginInfo begin = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    if ((result = vkBeginCommandBuffer(cb, &begin))) goto done;
+    VkBufferImageCopy points[3];
+    for (unsigned i = 0; i < 3; ++i)
+        points[i] = (VkBufferImageCopy){.bufferOffset=i*4,
+            .imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+            .imageOffset={width*(i?3:1)/4, height*(i==2?3:1)/4,0},
+            .imageExtent={1,1,1}};
+    vkCmdCopyImageToBuffer(cb, target_image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, buffer, 3, points);
+    if ((result = vkEndCommandBuffer(cb))) goto done;
+    const VkSubmitInfo submit = {.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount=1,
+        .pCommandBuffers=&cb};
+    if ((result = vkQueueSubmit(gpu->queue, 1, &submit, VK_NULL_HANDLE))) goto done;
+    if ((result = vkQueueWaitIdle(gpu->queue))) goto done;
+    void *mapping;
+    if ((result = vkMapMemory(gpu->device, memory, 0, 12, 0, &mapping))) goto done;
+    const uint32_t *pixels = mapping;
+    fprintf(stderr, "TARGET_PROBE rgb=%06x,%06x,%06x\n", pixels[0], pixels[1], pixels[2]);
+    vkUnmapMemory(gpu->device, memory);
+done:
+    vkFreeMemory(gpu->device, memory, NULL);
+    vkDestroyBuffer(gpu->device, buffer, NULL);
+}
+
 static int32_t copy_lease(void *opaque)
 {
     struct gpu_call *args = opaque;
@@ -233,6 +283,12 @@ static int32_t copy_lease(void *opaque)
         if (args->trace) args->timing.import_ns = monotonic_ns() - start;
     }
     if (!result) result = composite_crop(&state->composite, &state->gpu, source, args);
+    static _Atomic unsigned probe_done = 0;
+    if (!result && atomic_fetch_add(&probe_done, 1) == 0) {
+        fprintf(stderr, "LAYOUT_PROBE args->layout=%d target=%#llx\n",
+                args->layout, (unsigned long long)args->image);
+        target_probe_once(&state->gpu, (VkImage)(uintptr_t)args->image, args->width, args->height);
+    }
     close(state->fd);
     state->fd = -1;
     const char reply = result ? LEASE_FAILED : LEASE_DONE;

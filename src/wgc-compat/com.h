@@ -2,6 +2,7 @@
 // Copyright 2026 Felix Li, with OpenAI Codex assistance.
 #pragma once
 #include "abi.h"
+#include "dbg.h"
 #include <atomic>
 #include <mutex>
 #include <new>
@@ -31,11 +32,17 @@ public:
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) final {
         if (!out) return E_POINTER;
         *out = nullptr;
+        dbg("QI this=%p iid=%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+            static_cast<void *>(this), iid.Data1, iid.Data2, iid.Data3,
+            iid.Data4[0], iid.Data4[1], iid.Data4[2], iid.Data4[3],
+            iid.Data4[4], iid.Data4[5], iid.Data4[6], iid.Data4[7]);
         if (iid == IID_IUnknown || iid == __uuidof(IInspectable))
             *out = static_cast<First *>(this);
         else if (!(match<First>(iid, out) || (match<More>(iid, out) || ...) ||
-                   match<IAgileObject>(iid, out)))
+                   match<IAgileObject>(iid, out))) {
+            dbg("QI this=%p -> E_NOINTERFACE", static_cast<void *>(this));
             return E_NOINTERFACE;
+        }
         AddRef();
         return S_OK;
     }
@@ -100,6 +107,10 @@ public:
         std::vector<Entry> old;
         std::lock_guard lock(mutex_);
         old.swap(entries_);
+    }
+    size_t subscriber_count() {
+        std::lock_guard lock(mutex_);
+        return entries_.size();
     }
     void invoke(Sender *sender) {
         std::vector<Entry> snapshot;

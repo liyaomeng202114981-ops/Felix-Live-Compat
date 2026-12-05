@@ -30,7 +30,7 @@ Felix Live Compat 为官方 Windows 客户端提供 Linux 兼容组件与安装�
 | 本地音画 | 录像解码验证 **720p30 视频 + 48 kHz 双声道 AAC**，恢复完整 8 秒测试音 |
 | 短时开播 | 隔离候选完成**全屏约 33 秒、窗口约 28 秒**的伴侣推流端检查 |
 
-实测环境：**Ubuntu 26.04 x86-64 · GNOME Wayland／XWayland · PipeWire · Vulkan · NVIDIA RTX 4060**；适配官方客户端 **13.3.5.564315535**。[版本表](compatibility.json) · [安装与录制验收](docs/CLEAN_INSTALL_TEST.md) · [短时推流记录](docs/SHORT_LIVE_TEST.md)
+实测环境：**Ubuntu 26.04 x86-64 · GNOME Wayland／XWayland · PipeWire · Vulkan · NVIDIA RTX 4060**；当前已验收 **13.5.2.589646525** 与 **13.5.3.594779824**；未知版本按通用锚点启动并记录为 unverified。[版本表](compatibility.json) · [跨版本策略](docs/VERSION_COMPATIBILITY.md) · [安装与录制验收](docs/CLEAN_INSTALL_TEST.md) · [短时推流记录](docs/SHORT_LIVE_TEST.md)
 
 当前仍为**预发行兼容方案**。观众端画质、长时推流及其他软硬件组合待验证；UI 缩放流畅度仍在改进。`rc.3.6` 主要增加原地更新，未重跑整套媒体验收，音画与开播结果来自上述历史阶段。[本版范围](docs/releases/0.1.0-rc.3.6.md)
 
