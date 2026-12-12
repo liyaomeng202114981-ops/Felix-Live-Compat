@@ -60,7 +60,15 @@ static int32_t open_consumer(void *opaque)
         const char *directory = getenv("FELIX_WGC_AUTO_DIR");
         if (!directory || directory[0] != '/') return -1;
         int length;
-        if (args->source >= GPU_SOURCE_FIRST_WINDOW)
+        if (args->source & GPU_SOURCE_MONITOR_PROXY) {
+            const uint32_t token = args->source & ~GPU_SOURCE_MONITOR_PROXY;
+            if (!proxy_token_valid(token)) return -1;
+            length = snprintf(address.sun_path, sizeof(address.sun_path), "%s/window/%" PRIu32 "/frames.sock",
+                              directory, token);
+        } else if (args->source >= GPU_SOURCE_FIRST_MONITOR)
+            length = snprintf(address.sun_path, sizeof(address.sun_path), "%s/monitor/%" PRIu32 "/frames.sock",
+                              directory, args->source - GPU_SOURCE_FIRST_MONITOR);
+        else if (args->source >= GPU_SOURCE_FIRST_WINDOW)
             length = snprintf(address.sun_path, sizeof(address.sun_path), "%s/window/%" PRIu32 "/frames.sock",
                               directory, args->source);
         else
@@ -89,7 +97,9 @@ static int32_t open_consumer(void *opaque)
     if (!state) { close(fd); return -4; }
     state->socket = fd;
     state->fd = -1;
-    const bool monitor = dynamic ? args->source == GPU_SOURCE_MONITOR : source && !strcmp(source, "monitor");
+    const bool monitor = dynamic ? (args->source == GPU_SOURCE_MONITOR ||
+                                    args->source >= GPU_SOURCE_FIRST_MONITOR)
+                                 : source && !strcmp(source, "monitor");
     state->source_request = monitor ? MONITOR_REQUEST : WINDOW_REQUEST;
     args->context = (uintptr_t)state;
     return 0;
@@ -101,12 +111,16 @@ static int32_t next_frame(void *opaque)
     Consumer *state = (Consumer *)(uintptr_t)args->context;
     if (!state || state->fd >= 0) return -1;
     if (!state->requested) {
-        if (send(state->socket, &state->source_request, 1, MSG_NOSIGNAL) != 1) return -2;
+        if (send(state->socket, &state->source_request, 1, MSG_NOSIGNAL) != 1)
+            return (errno == EPIPE || errno == ECONNRESET || errno == ENOTCONN)
+                 ? GPU_SOURCE_DISCONNECTED : -2;
         state->requested = true;
     }
     struct pollfd incoming = {.fd = state->socket, .events = POLLIN};
     const int available = poll(&incoming, 1, 24);
     if (!available || (available < 0 && errno == EINTR)) return 1;
+    if (available > 0 && (incoming.revents & POLLHUP) && !(incoming.revents & POLLIN))
+        return GPU_SOURCE_DISCONNECTED;
     if (available < 0 || !(incoming.revents & POLLIN)) return -3;
     struct iovec data = {.iov_base=&state->frame, .iov_len=sizeof(state->frame)};
     union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } ancillary = {0};
@@ -114,7 +128,9 @@ static int32_t next_frame(void *opaque)
                          .msg_controllen=sizeof(ancillary.bytes)};
     const ssize_t bytes = recvmsg(state->socket, &msg, MSG_CMSG_CLOEXEC);
     state->requested = false;
+    if (bytes < 0) return errno == ECONNRESET ? GPU_SOURCE_DISCONNECTED : -4;
     struct cmsghdr *control = CMSG_FIRSTHDR(&msg);
+    if (!bytes && !control) return GPU_SOURCE_DISCONNECTED;
     int fd = -1;
     if (control && control->cmsg_len == CMSG_LEN(sizeof(fd)) &&
         control->cmsg_level == SOL_SOCKET && control->cmsg_type == SCM_RIGHTS)
@@ -294,7 +310,10 @@ static int32_t copy_lease(void *opaque)
     const char reply = result ? LEASE_FAILED : LEASE_DONE;
     if (result) lease_failure("copy", result, args);
     const ssize_t n = send(state->socket, &reply, 1, MSG_NOSIGNAL);
-    return result ? result : n == 1 ? 0 : -2;
+    if (result) return result;
+    if (n == 1) return 0;
+    return (errno == EPIPE || errno == ECONNRESET || errno == ENOTCONN)
+         ? GPU_SOURCE_DISCONNECTED : -2;
 }
 
 static int32_t close_consumer(void *opaque)

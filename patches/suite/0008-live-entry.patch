@@ -1,0 +1,182 @@
+diff --git a/tools/suite.py b/tools/suite.py
+index 93126c4..c5a46f4 100644
+--- a/tools/suite.py
++++ b/tools/suite.py
+@@ -32,13 +32,15 @@ import json
+ import os
+ from pathlib import Path
+ import re
++import shlex
++import tempfile
+ import shutil
+ import subprocess
+ import sys
+ import time
+
+ from assets import obtain
+-from desktop import DISPLAY_ENV, instance_key
++from desktop import DISPLAY_ENV, application_id, instance_key
+ from pe_icons import IconError as PEIconError, extract_ico
+ from wine_runtime import MODULES
+
+@@ -87,7 +89,8 @@ def uses_session(name):
+ # Files the live client needs on top of the shared runner, produced by
+ # tools/build_package.py. The WGC bridge replaces the stock DXVK d3d11.dll with a
+ # forwarder, so this payload only belongs to the application it is staged for.
+-LIVE_PAYLOAD = ("d3d11.dll", "felix_wgc.dll", "inapp_actions.exe", "felix-wgc-window.exe",
++LIVE_PAYLOAD = ("ui-present/ui.json", "ui-present/libfelix-ui.so",
++                "d3d11.dll", "felix_wgc.dll", "inapp_actions.exe", "felix-wgc-window.exe",
+                 "window-stream", "vulkan/libfelixwgc.so", "vulkan/VkLayer_felix_wgc.json")
+ LIVE_SYSTEM32 = "pfx/drive_c/windows/system32"
+
+@@ -293,7 +296,7 @@ def stage_live(root, payload, name="live"):
+     if not interactive.is_file():
+         shutil.copy2(destination / "window-stream", interactive)
+     sys.path.insert(0, str(KIT / "src/wgc-compat"))
+-    from install_trial import stage_capture
++    from install_trial import capture_registry, stage_capture
+     env = os.environ | BASE_ENV | {"WINEDLLOVERRIDES": "winemenubuilder.exe=d"}
+     stage_capture(destination, target / "prefix", target / "runner",
+                   target / "shorin-proton-wrapper", wine_env=env, register_wine=False)
+@@ -308,11 +311,8 @@ def stage_live(root, payload, name="live"):
+                        forwarder, shallow=False):
+         raise SystemExit("Capture staging failed: the app runner still holds stock DXVK")
+     registry = (target / "prefix/pfx/system.reg").read_text(encoding="utf-8")
+-    missing_keys = [name for name in ("GraphicsCaptureItem", "Direct3D11CaptureFramePool",
+-                                      "GraphicsCaptureSession")
+-                    if f"Windows.Graphics.Capture.{name}]" not in registry]
+-    if missing_keys:
+-        raise SystemExit("Capture staging failed: unregistered classes " + ", ".join(missing_keys))
++    if capture_registry(registry) != registry:
++        raise SystemExit("The x64 WGC classes must all resolve to the staged capture DLL")
+     # felix_live validates an installation by this marker before it starts a
+     # session service; the application directory is that installation root.
+     (target / ".felix-live-compat").write_text("1\n", encoding="ascii")
+@@ -1236,6 +1236,38 @@ def desktop_recipe(name, manifest):
+     return recipe
+
+
++def live_id(root, name, manifest):
++    if not manifest.get("capture"):
++        return None
++    return application_id(app_dir(Path(root).expanduser().resolve(), name))
++
++
++def entry_fields(entry):
++    # Read only the primary group. Actions have their own Exec keys.
++    values = {}
++    for line in entry.read_text(encoding="utf-8").splitlines():
++        if line.startswith("[") and line != "[Desktop Entry]":
++            break
++        key, sep, value = line.partition("=")
++        if sep:
++            values[key] = value
++    return values
++
++
++def verify_live_entry(root, name, entry):
++    """Never silently adopt a similarly named launcher for a different prefix."""
++    if entry.is_symlink():
++        raise ValueError("Refusing a symlinked companion launcher")
++    if not entry.exists():
++        return
++    command = shlex.split(entry_fields(entry).get("Exec", "").replace("%%", "%"))
++    if (entry.stat().st_uid != os.getuid() or len(command) != 7 or
++            Path(command[2]).name != "suite.py" or command[1] != "-B" or
++            command[3] != "--root" or Path(command[4]).resolve() != Path(root).resolve() or
++            command[5:] != ["launch", name]):
++        raise ValueError("Existing companion launcher does not belong to this suite")
++
++
+ def adopt_pending(root, name, desktop_directory=None):
+     """True when the launcher no longer matches the installed client.
+
+@@ -1256,6 +1288,13 @@ def adopt_pending(root, name, desktop_directory=None):
+     entry = directory / f"felix-suite-{name}.desktop"
+     if not entry.is_file():
+         return True
++    identity = live_id(root, name, manifest)
++    if identity:
++        verify_live_entry(root, name, entry)
++        fields = entry_fields(entry)
++        if (fields.get("StartupWMClass") != identity or
++                "Displays" not in fields.get("Actions","").split(";")):
++            return True
+     if _entry_needs_identity_reset(entry):
+         return True
+     icon = current_icon_digest(root, name)
+@@ -1278,6 +1317,9 @@ def adopt_app(root, name, desktop_directory=None, icon=None, quiet=False):
+     executable = app_executable(root, manifest)
+     if not executable.is_file():
+         raise RuntimeError(f"cannot adopt {name}: {executable} is missing")
++    if live_id(root, name, manifest):
++        entries = Path(desktop_directory or default_desktop_directory()).expanduser()
++        verify_live_entry(root, name, entries / f"felix-suite-{name}.desktop")
+     digest = _file_digest(executable)
+     adopted = manifest.get("adopted") or {}
+     if icon is None:
+@@ -1388,6 +1430,16 @@ def audit_icons(root, desktop_directory=None, names=None):
+             print(f"{name}: no desktop entry at {entry}", flush=True)
+             failures += 1
+             continue
++        identity = live_id(root, name, read_manifest(root, name))
++        if identity:
++            try:
++                verify_live_entry(root, name, entry)
++                if entry_fields(entry).get("StartupWMClass") != identity:
++                    raise ValueError("StartupWMClass does not match the running instance")
++            except (OSError, ValueError) as exc:
++                print(f"{name}: {exc}", flush=True)
++                failures += 1
++                continue
+         if _entry_needs_identity_reset(entry):
+             print(f"{name}: launcher asks for startup notification "
+                   f"(StartupNotify=true); the dock will not show a running dot "
+@@ -1434,7 +1486,12 @@ def quote_argument(value):
+
+
+ def desktop_entry(root, name, desktop_directory, icon=None, reset_identity=False):
+-    recipe = desktop_recipe(name, read_manifest(root, name))
++    manifest = read_manifest(root, name)
++    recipe = desktop_recipe(name, manifest)
++    identity = live_id(root, name, manifest)
++    if identity:
++        verify_live_entry(root, name, Path(desktop_directory).expanduser() / f"felix-suite-{name}.desktop")
++        recipe["wm_class"] = identity
+     if icon is None:
+         icon = app_icon(root, name)
+     icon = recipe["icon"] if icon is None else str(icon)
+@@ -1450,13 +1507,32 @@ def desktop_entry(root, name, desktop_directory, icon=None, reset_identity=False
+         "Terminal=false",
+         f"StartupNotify={STARTUP_NOTIFY}",
+         f"Categories={recipe['categories']}",
+-        f"Comment={recipe['title']}",
++        *([] if identity else [f"Comment={recipe['title']}"]),
+         f"Keywords={recipe['keywords']}",
+         f"StartupWMClass={recipe['wm_class']}",
+         "",
+     ]
++    if identity:
++        action = (sys.executable or "/usr/bin/python3", "-B", KIT / "tools/felix_live.py",
++                  "displays", "--root", app_dir(Path(root).resolve(), name), "dialog")
++        lines.extend(["Actions=Displays;", "", "[Desktop Action Displays]",
++                      "Name=Manage display sharing", "Name[zh_CN]=管理显示器共享",
++                      "Exec=" + " ".join(map(quote_argument, action)), ""])
+     target = Path(desktop_directory).expanduser() / f"felix-suite-{name}.desktop"
+     target.parent.mkdir(parents=True, exist_ok=True)
++    if identity:
++        # Same desktop ID and favorite. Never remove a live launcher to reset its identity.
++        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
++                                         prefix=".live-", delete=False) as out:
++            draft = Path(out.name)
++            try:
++                out.write(chr(10).join(lines))
++                out.flush()
++                draft.chmod(0o755)
++                os.replace(draft, target)
++            finally:
++                draft.unlink(missing_ok=True)
++        return target
+     if reset_identity and target.is_file():
+         target.unlink()
+         _refresh_desktop_database(target.parent)

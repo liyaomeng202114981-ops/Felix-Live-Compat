@@ -8,16 +8,19 @@ from Xlib import X, Xatom, display, error, protocol
 
 MAIN_CLASS = "直播伴侣".encode()
 
-def layout(width, height, full=False, maximized=False):
-    # 顶部移动条避开右侧窗口控件；缩放手柄贴内容边缘。
-    boxes = {'move': (120, 4, max(1, width-120-260), 36, 8)}
+def layout(width, height, full=False, maximized=False, dpi=96):
+    if dpi not in (96,120,144,168,192): return {}
+    def px(n): return (n*dpi+48)//96
+    if width < px(700) or height < px(400): return {}
+    # Keep clear of the login/avatar, toolbar and caption buttons.
+    boxes = {'move': (px(120), px(4), width-px(120)-px(260), px(36), 8)}
     if maximized: return boxes
-    t, c = 7, 14
+    t, c = px(7), px(14)
     if not full:
         boxes['bottom'] = (c, height-t, max(1,width-2*c),t,5)
         return boxes
     boxes.update({
-        'top_left': (0,0,c,c,0), 'top': (60,0,max(1,width-60-300),t,1),
+        'top_left': (0,0,c,c,0), 'top': (px(60),0,width-px(60)-px(300),t,1),
         'top_right': (width-c,0,c,c,2), 'right': (width-t,c,t,max(1,height-2*c),3),
         'bottom_right': (width-c,height-c,c,c,4),
         'bottom': (c,height-t,max(1,width-2*c),t,5),
@@ -52,6 +55,12 @@ class Grips:
         except (error.BadWindow,error.BadDrawable): return None
     def qualify(self,w):
         try:
+            if self.args.target_xid is not None:
+                if w.id != self.args.target_xid:
+                    return None
+                pid = self.prop(w, '_NET_WM_PID', Xatom.CARDINAL)
+                if pid is None or list(pid) != [self.args.target_pid]:
+                    return None
             cls=self.prop(w,'WM_CLASS')
             if cls is None: return None
             if isinstance(cls,(bytes,bytearray)): blob=bytes(cls)
@@ -81,6 +90,13 @@ class Grips:
         now=time.monotonic()
         if now-self.last_keepalive<5:return
         self.last_keepalive=now
+        if self.args.target_pid is not None:
+            # Never scan unrelated applications or attach to a second prefix.
+            if Path(f"/proc/{self.args.target_pid}").exists():
+                self.last_seen=now
+            else:
+                self.running=False
+            return
         needle=MAIN_CLASS
         for p in Path('/proc').iterdir():
             if not p.name.isdigit():continue
@@ -122,8 +138,21 @@ class Grips:
         self.children={};self.directions={};self.boxes={};self.parent=None;self.identity=None;self.last_geometry=None;self.pending=None;self.last_click=None;self.original_min=None;self.applied_min=None
         self.d.flush()
     def discover(self):
-        candidates=self.prop(self.root,'_NET_CLIENT_LIST_STACKING',Xatom.WINDOW)
-        windows=[self.d.create_resource_object('window',int(x)) for x in candidates] if candidates is not None else []
+        if self.args.target_xid is not None:
+            windows = [self.d.create_resource_object('window', self.args.target_xid)]
+        else:
+            candidates=self.prop(self.root,'_NET_CLIENT_LIST_STACKING',Xatom.WINDOW)
+            windows=[self.d.create_resource_object('window',int(x)) for x in candidates] if candidates is not None else []
+            # Wine's layered-overlay alpha path can expose a large visible top-level
+            # that is deliberately absent from _NET_CLIENT_LIST_STACKING while the
+            # managed host window is hidden. Scan root children too; qualify() still
+            # restricts the result to a normal app window of the expected size.
+            try:
+                for window in self.root.query_tree().children:
+                    if all(window.id != known.id for known in windows):
+                        windows.append(window)
+            except error.XError:
+                pass
         if self.parent and all(w.id!=self.parent.id for w in windows):windows.append(self.parent)
         if self.anchor:
             if self.qualify(self.anchor)==self.anchor_identity:windows=[self.anchor]
@@ -162,7 +191,8 @@ class Grips:
                     self.children.pop(name, None)
                     self.directions.pop(child.id, None)
                     self.boxes.pop(name, None)
-        boxes=layout(width,height,self.args.full,maximized)
+        boxes=layout(width,height,self.args.full,maximized,
+                     int(os.getenv("FELIX_GUEST_DPI", "96")))
         for name in list(self.children):
             if name not in boxes:
                 w=self.children.pop(name);self.directions.pop(w.id,None);self.boxes.pop(name,None);w.destroy()
@@ -173,7 +203,7 @@ class Grips:
                     if os.environ.get('FELIX_NO_GRAB','0') == '1' else X.StructureNotifyMask)
                 if os.environ.get('FELIX_NO_GRAB','0') != '1':
                     child.grab_button(1,X.AnyModifier,False,X.ButtonPressMask|X.ButtonReleaseMask|X.PointerMotionMask,X.GrabModeAsync,X.GrabModeAsync,X.NONE,X.NONE)
-                child.set_wm_name('WeGame mouse grip: '+name)
+                child.set_wm_name('Felix Live grip: '+name)
                 self.children[name]=child;self.directions[child.id]=direction
                 child.map();child.configure(stack_mode=X.Above)
             elif self.boxes.get(name)!=(x,y,w,h):self.children[name].configure(x=x,y=y,width=w,height=h)
@@ -185,7 +215,7 @@ class Grips:
         event=protocol.event.ClientMessage(window=self.parent,client_type=self.atom(name),data=(32,data))
         self.root.send_event(event,event_mask=X.SubstructureRedirectMask|X.SubstructureNotifyMask)
     def begin_drag(self,event,direction):
-        if not self.parent or self.qualify(self.parent)!=self.identity:return
+        if not self.parent or self.qualify(self.parent)!=self.identity or self.modal_active():return
         point=self.root.query_pointer()
         if not point.mask & X.Button1Mask:return
         self.ensure_min_size()
@@ -193,10 +223,28 @@ class Grips:
         self.message('_NET_ACTIVE_WINDOW',[1,event.time,0,0,0])
         self.message('_NET_WM_MOVERESIZE',[event.root_x,event.root_y,direction,1,1])
         self.d.flush();self.log('drag',direction=direction,x=event.root_x,y=event.root_y,window=hex(self.parent.id))
+    def modal_active(self):
+        if not self.parent:
+            return False
+        active=self.prop(self.root,"_NET_ACTIVE_WINDOW",Xatom.WINDOW)
+        if active is None or not len(active) or not active[0] or active[0]==self.parent.id:
+            return False
+        try:
+            dialog=self.d.create_resource_object("window",int(active[0]))
+            owner=dialog.get_wm_transient_for()
+            return bool(owner and owner.id==self.parent.id)
+        except error.XError:
+            return False
+
     def event(self,e):
         if e.type==X.ButtonPress: self.log('press',window=hex(e.window.id),x=e.root_x,y=e.root_y,detail=e.detail)
         if e.type==X.ButtonPress and e.window.id in self.directions:
             if e.detail!=1:return
+            if self.modal_active():
+                self.pending=self.last_click=None
+                self.d.ungrab_pointer(e.time)
+                self.d.flush()
+                return
             direction=self.directions[e.window.id]
             if direction==8:
                 previous=self.last_click
@@ -220,6 +268,14 @@ class Grips:
             if e.window.id in self.directions or (self.parent and e.window.id==self.parent.id):self.destroy()
         elif e.type==X.ConfigureNotify and self.parent and e.window.id==self.parent.id:
             self.last_scan=0
+        elif e.type==X.PropertyNotify and self.parent and (
+            (e.window.id==self.parent.id and e.atom==self.atom('_NET_WM_STATE')) or
+            (e.window.id==self.root.id and e.atom==self.atom('_NET_ACTIVE_WINDOW'))):
+            self.last_scan=0
+            if self.pending and self.modal_active():
+                self.pending=self.last_click=None
+                self.d.ungrab_pointer(X.CurrentTime)
+                self.d.flush()
     def run(self):
         try:
             while self.running:
@@ -234,7 +290,12 @@ class Grips:
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--full',action='store_true');p.add_argument('--debug',action='store_true');p.add_argument('--root',required=True);p.add_argument('--log',required=True);p.add_argument('--lock',required=True);p.add_argument('--idle-timeout',type=float,default=0)
-    a=p.parse_args();Path(a.log).parent.mkdir(parents=True,exist_ok=True)
+    p.add_argument('--target-xid', type=lambda value: int(value, 0))
+    p.add_argument('--target-pid', type=int)
+    a = p.parse_args()
+    if (a.target_xid is None) != (a.target_pid is None):
+        p.error('The target requires both PID and XID')
+    Path(a.log).parent.mkdir(parents=True, exist_ok=True)
     lock=open(a.lock,'a')
     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:return

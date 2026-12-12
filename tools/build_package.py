@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CAPTURE = ROOT / "src/wgc-compat"
 DXVK = ("felix-proton-uu-test-0.1.0-test.1/"
         "files/lib/wine/dxvk/x86_64-windows/d3d11.dll")
-PAYLOAD = ("d3d11.dll", "felix_wgc.dll", "inapp_actions.exe", "felix-wgc-window.exe",
+PAYLOAD = ("ui-present/ui.json", "ui-present/libfelix-ui.so",
+           "d3d11.dll", "felix_wgc.dll", "inapp_actions.exe", "felix-wgc-window.exe",
            "window-stream", "vulkan/libfelixwgc.so", "vulkan/VkLayer_felix_wgc.json")
 PACKAGE_FILES = ("README.md", "LICENSE", "THIRD_PARTY.md", "assets.json",
                  "compatibility.json", "tools", "src", "docs", "patches")
@@ -38,6 +39,7 @@ def build(payload, asset_dir, sysroot):
             arguments.append(sysroot)
         subprocess.run(arguments, check=True)
         subprocess.run(["sh", CAPTURE / "dmabuf/build_layer.sh", temporary / "vulkan"], check=True)
+        subprocess.run(["bash", ROOT / "tools/ui-present/build.sh", temporary / "ui-present"], check=True)
         for name in PAYLOAD:
             destination = payload / name
             destination.parent.mkdir(parents=True, exist_ok=True)

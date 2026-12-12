@@ -22,16 +22,20 @@ class CaptureError(RuntimeError):
 class ScreenCastSession:
     source_type = None
     source_name = ""
-    def __init__(self, wait_seconds, token_path=None):
+
+    def selected_type(self, properties):
+        if not isinstance(properties, dict):
+            raise CaptureError("Missing source properties")
+        # A combined chooser must never infer the source from its size, the
+        # order of the monitors or the tab last visited in the dialog.
+        value = properties.get("source_type", self.source_type)
+        if type(value) is not int or value not in (MONITOR, WINDOW) or not (value & self.source_type):
+            raise CaptureError(f"Unexpected or missing source type for {self.source_name}")
+        return value
+
+    def __init__(self, wait_seconds):
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.wait_seconds = wait_seconds
-        self.token_path = token_path
-        self.restore_token = None
-        if token_path is not None:
-            try:
-                self.restore_token = token_path.read_text(encoding="ascii").strip() or None
-            except OSError:
-                pass
         self.handle = None
         self.subscription = None
         self.closed_by_portal = False
@@ -98,29 +102,16 @@ class ScreenCastSession:
             DEST, SESSION, "Closed", self.handle, None, Gio.DBusSignalFlags.NONE,
             self.on_closed,
         )
-        source_options = {
+        self.request("SelectSources", (self.handle,), {
             "types": GLib.Variant("u", self.source_type),
             "multiple": GLib.Variant("b", False),
-            "persist_mode": GLib.Variant("u", 2),
-        }
-        if self.restore_token:
-            source_options["restore_token"] = GLib.Variant("s", self.restore_token)
-        self.request("SelectSources", (self.handle,), source_options)
+        })
         print(f"SELECT {self.source_name}: {title}", flush=True)
-        started = self.request("Start", (self.handle, parent_window), {}, self.wait_seconds)
-        restore_token = started.get("restore_token")
-        if restore_token and self.token_path is not None:
-            try:
-                self.token_path.write_text(restore_token + "\n", encoding="ascii")
-                self.token_path.chmod(0o600)
-            except OSError:
-                pass
-        streams = started.get("streams", [])
+        streams = self.request("Start", (self.handle, parent_window), {}, self.wait_seconds).get("streams", [])
         if len(streams) != 1:
             raise CaptureError(f"Expected one authorized source, received {len(streams)} streams")
         node, properties = streams[0]
-        if properties.get("source_type", self.source_type) != self.source_type:
-            raise CaptureError(f"Portal returned a different source type for {self.source_name}")
+        self.selected_type(properties)
         self.properties = properties
         return node, self.open_remote()
 
@@ -165,3 +156,9 @@ class WindowSession(ScreenCastSession):
 class MonitorSession(ScreenCastSession):
     source_type = MONITOR
     source_name = "MONITOR"
+
+
+class MaterialSession(ScreenCastSession):
+    """One explicit choice per proxy material. No restore across launches."""
+    source_type = WINDOW | MONITOR
+    source_name = "WINDOW_OR_MONITOR"

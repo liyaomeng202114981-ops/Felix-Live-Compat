@@ -4,8 +4,10 @@
 """Install and run the official Windows client in a new Felix compatibility prefix."""
 
 import argparse
-from contextlib import suppress
+import hashlib
 import json
+import tempfile
+from contextlib import suppress
 import os
 from pathlib import Path
 import re
@@ -158,6 +160,12 @@ def patch(root, assets):
     """
     if not root.is_dir():
         raise FileNotFoundError(f"Installation directory is missing: {root}")
+    from desktop import verify_standalone_entry
+    verify_standalone_entry(root)
+    status = subprocess.check_output(["systemctl", "--user", "show", service_name(root),
+                                      "-p", "ActiveState", "--value"], text=True, timeout=5)
+    if status.strip() != "inactive":
+        raise ValueError("Stop the selected companion instance before updating")
     runner = root / "runner"
     prefix = root / "prefix"
     wrapper = root / "shorin-proton-wrapper"
@@ -200,11 +208,50 @@ def patch(root, assets):
         shutil.copy2(COMPATIBILITY, root / "launcher/compatibility.json")
     (root / MARKER).write_text("1\n", encoding="ascii")
     print(f"Patched: {root} (kept the existing runner, prefix and installed client)")
-    print(f"Desktop entry: {register_desktop(root, launcher)}")
+    print(f"Desktop entry: {register_desktop(root, launcher, upgrade=True)}")
 
 
 def service_name(root):
     return f"felix-live-compat-{instance_key(root)}"
+
+
+def activate_instance(root):
+    """A repeated launch may target a login, normal, modal, or minimized window."""
+    from Xlib import X, Xatom, display, error, protocol
+    connection = display.Display()
+    try:
+        atom = connection.intern_atom
+        desktop = connection.screen().root
+        clients = desktop.get_full_property(atom("_NET_CLIENT_LIST_STACKING"), Xatom.WINDOW)
+        if not clients:
+            return False
+        group = subprocess.check_output(["systemctl", "--user", "show", service_name(root),
+                                         "-p", "ControlGroup", "--value"], text=True, timeout=2).strip()
+        if not group.startswith("/") or not group.endswith("/" + service_name(root) + ".service"):
+            return False
+        pids = (Path("/sys/fs/cgroup") / group[1:] / "cgroup.procs").read_text().split()
+        for xid in reversed(clients.value):
+            w = connection.create_resource_object("window", int(xid))
+            try:
+                data = w.get_full_property(Xatom.WM_CLASS, Xatom.STRING)
+                pid = w.get_full_property(atom("_NET_WM_PID"), Xatom.CARDINAL)
+                if (not data or data.value.split(b"\0")[:2] != [application_id(root).encode(), WINDOW_CLASS]
+                        or not pid or str(pid.value[0]) not in pids):
+                    continue
+                flags = w.get_full_property(atom("_NET_WM_STATE"), Xatom.ATOM)
+                flags = set(flags.value) if flags else set()
+                if atom("_NET_WM_STATE_SKIP_TASKBAR") in flags and atom("_NET_WM_STATE_MODAL") not in flags:
+                    continue
+                desktop.send_event(protocol.event.ClientMessage(window=w, client_type=atom("_NET_ACTIVE_WINDOW"),
+                    data=(32, [2, X.CurrentTime, 0, 0, 0])),
+                    event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+                connection.flush()
+                return True
+            except error.BadWindow:
+                continue
+        return False
+    finally:
+        connection.close()
 
 
 def launch(root, direct, renderer="default", ui_resize=True):
@@ -212,6 +259,9 @@ def launch(root, direct, renderer="default", ui_resize=True):
         raise ValueError(f"Unsupported UI renderer: {renderer}")
     unit = service_name(root)
     if subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode == 0:
+        with suppress(OSError, subprocess.SubprocessError):
+            if activate_instance(root):
+                return
         print(f"Already running: {unit}")
         return
     env = [f"--setenv={name}={os.environ[name]}" for name in DISPLAY_ENV if name in os.environ]
@@ -279,7 +329,31 @@ def companion_process(pids):
     return None
 
 
-def start_helpers(root, runtime, payload, xid, pid):
+def companion_dpi(root):
+    """Do not guess guest UI scaling from the largest host monitor scale."""
+    try:
+        from ui_present import verified_build
+        if not verified_build(root):
+            return None
+        values = set()
+        for hive, suffix in (("user", "Software/Wine/Fonts"),
+                             ("system", "System/ControlSet001/Hardware Profiles/Current/Software/Fonts")):
+            active = False
+            with (root / "prefix/pfx" / (hive + ".reg")).open(errors="replace") as rows:
+                for row in rows:
+                    if row.startswith("["):
+                        active = row[1:].partition("]")[0].replace(chr(92)*2, "/") == suffix
+                    elif active and row.startswith('"LogPixels"=dword:'):
+                        values.add(int(row.partition(":")[2], 16))
+                        break
+        if len(values) == 1 and values.issubset({96,120,144,168,192}):
+            return values.pop()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def start_helpers(root, runtime, payload, xid, pid, dpi=96):
     source_store = (root / "prefix/pfx/drive_c/users/steamuser/AppData/Roaming/"
                     "webcast_mate/WBStore/sourceStore.json")
     broker = [sys.executable, "-B", SOURCE / "inapp.py", runtime, payload,
@@ -293,15 +367,17 @@ def start_helpers(root, runtime, payload, xid, pid):
     try:
         children.append(subprocess.Popen(
             broker,
-            env=os.environ | {"FELIX_WGC_DYNAMIC_TITLE": "1", "FELIX_WGC_PRE_LEASE": "1"}))
+            env=os.environ | {"FELIX_WGC_DYNAMIC_TITLE": "1"}))
         actions_env = os.environ | PREFIX_ENV | {
             "PRESSURE_VESSEL_FILESYSTEMS_RW": str(runtime),
         }
         children.append(subprocess.Popen(actions, env=actions_env))
         if xid is not None:
-            presenter = [sys.executable, "-B", SOURCE / "popup_first_paint.py",
-                         str(pid), hex(xid)]
-            children.append(subprocess.Popen(presenter))
+            if dpi:
+                presenter = [sys.executable, "-B", SOURCE / "popup_first_paint.py",
+                             str(pid), hex(xid)]
+                children.append(subprocess.Popen(
+                    presenter, env=os.environ | {"FELIX_GUEST_DPI": str(dpi)}))
             children.append(subprocess.Popen([
                 sys.executable, "-B", SOURCE / "window_surface_state.py", str(pid), hex(xid),
             ]))
@@ -311,11 +387,12 @@ def start_helpers(root, runtime, payload, xid, pid):
     return children
 
 
-def start_ui_resize(root, runtime, log=None):
+def start_ui_resize(root, runtime, xid, pid, log=None, *, dpi=96):
     """Run the optional drag-time resize helper inside the session's runtime dir."""
     log = log or runtime / "ui-resize.log"
     env = os.environ.copy()
-    env["FELIX_LIVE_FRAMES"] = "1"
+    env["FELIX_GUEST_DPI"] = str(dpi)
+    env["FELIX_LIVE_FRAMES"] = "0"
     # Shell-side full-window/edge previews were rejected by the user:
     # stretching an old frame is not a DWM-equivalent live resize.
     # Keep the helper only for grips + resize pacing, without any overlay.
@@ -326,6 +403,7 @@ def start_ui_resize(root, runtime, log=None):
     env["FELIX_DAMAGE_NUDGE"] = "0"
     return subprocess.Popen([
         sys.executable, "-B", KIT / "tools/ui_resize_preview.py", "--paced-only", "--full",
+        "--target-xid", hex(xid), "--target-pid", str(pid),
         "--root", str(root), "--log", str(log),
         "--lock", str(runtime / "ui-resize.lock"), "--idle-timeout", "0",
     ], env=env)
@@ -362,6 +440,11 @@ def run_session(root, direct, renderer="default", ui_resize=True):
     payload = root / "payload"
     app_version, compat_status = compatibility_status(root)
     env = os.environ | PREFIX_ENV | app_environment("in-app", payload, runtime)
+    env.pop("FELIX_UI_RESIZE_HINT", None)
+    if (ui_resize and renderer == "default" and os.environ.get("FELIX_WINE_WAYLAND") != "1"
+            and companion_dpi(root)):
+        from ui_present import enable_resize_present
+        enable_resize_present(root, runtime, env)
     env.update(FELIX_APP_VERSION=app_version or "", FELIX_COMPAT_STATUS=compat_status,
                DXVK_LOG_LEVEL="debug" if os.environ.get("FELIX_DXVK_LOG") == "1" else "none",
                WINEDLLOVERRIDES="d3d11=n;graphicscapture=n;winemenubuilder.exe=d",
@@ -381,7 +464,9 @@ def run_session(root, direct, renderer="default", ui_resize=True):
         arguments.append("--no-proxy-server")
     launcher = find_launcher(root)
     env.pop("WINE_FELIX_TRAY_OWNER", None)
-    wayland = os.environ.get("XDG_SESSION_TYPE") == "wayland"
+    # XWayland also has a Wayland desktop. Do not bind before the X11 window
+    # exists unless the user explicitly opted in to Wine's native backend.
+    wayland = os.environ.get("FELIX_WINE_WAYLAND") == "1"
     # Live Companion still runs Wine's X11 driver under a Wayland session.
     # Keep an X connection so the resize grips can attach to that XWayland
     # window instead of being skipped solely because the session is Wayland.
@@ -442,9 +527,16 @@ def run_session(root, direct, renderer="default", ui_resize=True):
                     with suppress(ProcessLookupError):
                         owner = os.pidfd_open(pid)
                     if owner is not None:
-                        children = start_helpers(root, runtime, payload, xid, pid)
-                        if ui_resize and xid is not None:
-                            children.append(start_ui_resize(root, runtime))
+                        dpi = companion_dpi(root)
+                        # Retain the old grips for builds already supported by this
+                        # launcher. Size hints and the presentation layer stay gated.
+                        if dpi is None and app_version in ("13.5.2.589646525", "13.5.3.594779824"):
+                            dpi = 96
+                        if dpi is None:
+                            print("Unrecognized client UI or guest DPI; leaving controls to the application", flush=True)
+                        children = start_helpers(root, runtime, payload, xid, pid, dpi)
+                        if ui_resize and xid is not None and dpi:
+                            children.append(start_ui_resize(root, runtime, xid, pid, dpi=dpi))
                         print(f"Companion ready: pid={pid} app={app_version or 'unknown'} "
                               f"compat={compat_status}"
                               + (f" xid={xid:#x}" if xid is not None else " (wayland)"),
@@ -460,8 +552,9 @@ def run_session(root, direct, renderer="default", ui_resize=True):
                 found = main_window(connection, pids)
                 if found is not None:
                     xid, pid = found
-                    children.append(start_ui_resize(root, runtime))
-                    print(f"ui-resize helper attached: xid={xid:#x}", flush=True)
+                    if dpi:
+                        children.append(start_ui_resize(root, runtime, xid, pid, dpi=dpi))
+                        print(f"ui-resize helper attached: xid={xid:#x}", flush=True)
             elif any(child.poll() is not None for child in children):
                 raise RuntimeError("A compatibility helper stopped while the client was running")
     finally:
@@ -472,10 +565,69 @@ def run_session(root, direct, renderer="default", ui_resize=True):
             connection.close()
 
 
+def display_control(runtime, operation, slot=None):
+    from douyin_native import runtime_dir
+    runtime = runtime_dir(runtime)
+    state = runtime / "displays.json"
+    if not state.is_file():
+        raise ValueError("请先启动直播伴侣并进入主界面。")
+    snapshot = json.loads(state.read_text())
+    rows = snapshot["rows"]
+    if operation == "list":
+        print(json.dumps(rows))
+        return
+    if operation == "dialog":
+        status = {"idle":"未共享", "queued":"等待选择", "selecting":"等待授权",
+                  "receiving":"已收到应答", "waiting":"等待取帧", "closing":"正在关闭"}
+        choices = []
+        for row in rows:
+            if row["state"] == "closing":
+                continue
+            idx = row["index"]
+            action = "retry" if row["state"] == "idle" else "stop"
+            if action == "retry" and not row["current"]:
+                continue
+            title = "授权或重试" if action == "retry" else "停止共享"
+            label = status[row["state"]] + (" · 其他场景" if not row["current"] else "")
+            if row["duplicate"]:
+                label += " · 素材编号重复"
+            if row.get("overlap"):
+                label += " · 素材位置大幅重叠"
+            choices.extend([f"{action} {idx}", f"显示器 {idx+1}", label, title])
+        if not choices:
+            raise ValueError("请先在当前场景添加全屏素材。")
+        pick = subprocess.run(["zenity", "--list", "--title=管理显示器共享",
+            "--width=560", "--height=340", "--text=选择要操作的素材。每块屏幕单独授权，停止后保留素材位置。",
+            "--column=动作", "--column=素材", "--column=状态", "--column=操作",
+            "--hide-column=1", "--print-column=1", *choices], text=True, stdout=subprocess.PIPE)
+        if pick.returncode or pick.stdout.strip() not in choices[::4]:
+            return
+        operation, number = pick.stdout.strip().split()
+        slot = int(number)
+    row = next((r for r in rows if r["index"] == slot), None)
+    if (not row or (operation == "retry" and (row["state"] != "idle" or not row["current"]))
+            or (operation == "stop" and row["state"] in ("idle","closing"))):
+        raise ValueError("该素材不在可操作状态，请重新打开共享管理。")
+    if json.loads(state.read_text()) != snapshot:
+        raise ValueError("共享状态已更新，请重新选择。")
+    with tempfile.NamedTemporaryFile(dir=runtime, mode="w", delete=False) as f:
+        temp = Path(f.name)
+        try:
+            f.write(f"{snapshot['version']} {operation} {slot}")
+            f.flush()
+            os.link(temp, runtime / "display-command")
+        finally:
+            temp.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("preflight")
+    control = commands.add_parser("displays")
+    control.add_argument("--root", type=lambda s: Path(s).expanduser().resolve(), required=True)
+    control.add_argument("operation", choices=("list","retry","stop","dialog"))
+    control.add_argument("--slot", type=int)
     for name in ("install", "patch", "launch", "stop", "run-session"):
         command = commands.add_parser(name)
         command.add_argument("--root", type=lambda path: Path(path).expanduser().resolve(), required=True)
@@ -500,6 +652,15 @@ def main():
     try:
         if args.command == "preflight":
             check_dependencies()
+        elif args.command == "displays":
+            directory = Path(os.environ["XDG_RUNTIME_DIR"]) / service_name(args.root)
+            try:
+                display_control(directory, args.operation, args.slot)
+            except (ValueError, OSError, RuntimeError) as exc:
+                if args.operation == "dialog" and shutil.which("zenity"):
+                    subprocess.run(["zenity", "--info", "--no-markup", "--text", str(exc)])
+                else:
+                    raise
         elif args.command == "install":
             install(args.root, args.installer, args.assets, args.interactive)
         elif args.command == "patch":

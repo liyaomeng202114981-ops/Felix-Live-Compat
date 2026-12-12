@@ -77,7 +77,10 @@ def check_dependencies():
         except ValueError:
             warnings.append("缺少 gir1.2-atspi-2.0，窗口素材会使用通用名称。")
 
+    if not shutil.which("zenity"):
+        warnings.append("缺少 zenity，管理显示器共享可使用 displays 子命令。")
     for library, package in {
+        "libxcb.so.1": "libxcb1", "libxcb-damage.so.0": "libxcb-damage0",
         "libpipewire-0.3.so.0": "libpipewire-0.3-0t64", "libdrm.so.2": "libdrm2",
         "libvulkan.so.1": "libvulkan1",
     }.items():

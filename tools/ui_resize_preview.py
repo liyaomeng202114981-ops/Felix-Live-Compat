@@ -3,14 +3,13 @@
 # Copyright 2026 Felix Li, with OpenAI Codex assistance.
 """Paced live resize with a short-lived valid-frame preview overlay."""
 import argparse
+from ui_present import resize_supported, publish_size
 import os
 from pathlib import Path
 import select
 import subprocess
 import sys
 import time
-import threading
-from Xlib import display as xdisplay, protocol
 from types import SimpleNamespace
 from Xlib import X, Xatom, error
 from Xlib.ext import shape
@@ -24,6 +23,13 @@ except ImportError:
 LIVE_FRAMES = os.environ.get('FELIX_LIVE_FRAMES') == '1'
 DWM_PREVIEW = os.environ.get('FELIX_DWM_PREVIEW') == '1'
 DWM_DBUS_PATH = os.environ.get('FELIX_DWM_DBUS', '/org/felix/LiveResize4')
+
+
+def live_resize_enabled(args):
+    """Fail closed outside the verified client and its target pair."""
+    if not args.target_xid or not args.target_pid or not args.full:
+        return False
+    return resize_supported(args.root)
 
 
 def resize_rect(rect, origin, point, direction):
@@ -50,6 +56,9 @@ class LiveGrips(base.Grips):
     # 下一次 tick 常因浮点抖动差一点点不满足，实际退化成 30Hz。
     INTERVAL_REQUEST = 0.0
     FINAL_TIMEOUT = .900
+    # Verified XWayland clients. Keep pointer sampling at 60 Hz.
+    REGRAB_DELAY = .045
+    CONFIGURE_INTERVAL = .096
 
     def __init__(self, args):
         self.drag = self.cache = self.preview = None
@@ -57,6 +66,7 @@ class LiveGrips(base.Grips):
         self.background = 0
         self.pointer_owned = self.escape_registered = False
         self.next_tick = 0.0
+        self.live_resize = live_resize_enabled(args)
         super().__init__(args)
         self.escape_key = self.d.keysym_to_keycode(0xff1b)
 
@@ -103,11 +113,10 @@ class LiveGrips(base.Grips):
         return False
 
     def _request(self, rect):
-        # A client-side ConfigureWindow is deliberately used instead of
-        # _NET_MOVERESIZE_WINDOW: the latter starts a WM interactive resize,
-        # which makes Wine/CEF emit WM_ENTERSIZEMOVE and defer layout until the
-        # button is released.  Direct configure still produces WM_SIZE on
-        # every tick, so CEF can reflow while the pointer moves.
+        # Request geometry directly. The request rate does not measure
+        # Electron layout, content updates, or presentation.
+        if self.drag and 'last_configure' in self.drag:
+            publish_size(self, rect[2], rect[3])
         direction = self.drag.get('direction') if self.drag else 4
         if direction in (0, 1, 2, 6, 7):
             # Left/top edges need the origin to move with the opposite edge.
@@ -245,17 +254,13 @@ class LiveGrips(base.Grips):
         self.drag['target'] = (x, y, w, h)
 
     def begin_drag(self, event, direction):
-        # Let Mutter own the interactive resize.  Its own resize path is the
-        # only one that updates the compositor actor continuously while the
-        # pointer moves; the old client-side _NET_MOVERESIZE_WINDOW pacing
-        # only became visible when the button was released.
         if os.environ.get('FELIX_NATIVE_RESIZE', '0') == '1':
             self.log('native_resize', direction=direction,
                      x=event.root_x, y=event.root_y, window=hex(self.parent.id))
             return super().begin_drag(event, direction)
         if self.drag or self.cache or self.preview:
             self._cleanup('superseded_gesture')
-        if direction == 8 or FrameCache is None:
+        if direction == 8 or (PREVIEW and FrameCache is None):
             return super().begin_drag(event, direction)
         try:
             if not self._foreground() or self.qualify(self.parent) != self.identity:
@@ -265,9 +270,10 @@ class LiveGrips(base.Grips):
                 return
             self.ensure_min_size()
             rect = self._geometry()
-            self.cache = FrameCache(self.d, self.root)
-            if not self.cache.capture(self.parent):
-                raise RuntimeError('No initial valid frame')
+            if PREVIEW:
+                self.cache = FrameCache(self.d, self.root)
+                if not self.cache.capture(self.parent):
+                    raise RuntimeError('No initial valid frame')
             failures = []
             self.parent.grab_key(self.escape_key, X.AnyModifier, False,
                                  X.GrabModeAsync, X.GrabModeAsync,
@@ -276,7 +282,15 @@ class LiveGrips(base.Grips):
             self.d.sync()
             if failures:
                 raise RuntimeError('Cannot register Escape on the main window')
-            if os.environ.get('FELIX_NO_GRAB', '0') == '1':
+            live = (self.live_resize and direction in range(8) and not PREVIEW
+                    and not DWM_PREVIEW and os.environ.get('FELIX_NO_GRAB', '0') == '0')
+            if live:
+                # The button-1 passive grab already owns the pointer. Merely
+                # skipping grab_pointer() leaves Wine waiting until button-up.
+                self.d.ungrab_pointer(X.CurrentTime)
+                self.d.sync()
+                self.pointer_owned = False
+            elif os.environ.get('FELIX_NO_GRAB', '0') == '1':
                 self.pointer_owned = False
             else:
                 status = self.parent.grab_pointer(False,
@@ -291,6 +305,8 @@ class LiveGrips(base.Grips):
                 direction=direction, started=now, finishing=0.0,
                 min_size=self._min_size(),
                 preview=PREVIEW and not DWM_PREVIEW and not self._overlapping_window_above(rect))
+            if live:
+                self.drag.update(regain_at=now + self.REGRAB_DELAY, last_configure=None)
             self.drag['dwm'] = DWM_PREVIEW
             if DWM_PREVIEW:
                 self.drag['dwm_pid'] = self._dwm_window_pid()
@@ -327,33 +343,6 @@ class LiveGrips(base.Grips):
             self.log('dwm_dbus_failed', action=action, error=str(exc))
             return False
 
-    def _enforce_final(self, rect):
-        """松手后应用/客户端可能把尺寸改回去（Wine 重排时序）；250ms 后校验并补发一次。"""
-        if not rect:
-            return
-        try:
-            d = xdisplay.Display()
-        except Exception:
-            return
-
-        def attempt(n):
-            try:
-                w = d.create_resource_object('window', self.parent.id)
-                g = w.get_geometry()
-                if abs(g.width - rect[2]) <= 2 and abs(g.height - rect[3]) <= 2:
-                    return
-                msg = protocol.event.ClientMessage(window=w, client_type=d.intern_atom('_NET_MOVERESIZE_WINDOW'),
-                    data=(32, [0x1F0A] + [int(v) & 0xffffffff for v in rect]))
-                d.screen().root.send_event(msg, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-                d.flush()
-                self.log('enforce_final', rectangle=list(rect), attempt=n, actual=[g.x, g.y, g.width, g.height])
-                if n < 3:
-                    threading.Timer(.25, attempt, args=(n + 1,)).start()
-            except Exception as exc:
-                self.log('enforce_failed', error=str(exc))
-
-        threading.Timer(.25, attempt, args=(1,)).start()
-
     def _finish(self, x, y):
         if not self.drag or self.drag['finishing']:
             return
@@ -369,6 +358,38 @@ class LiveGrips(base.Grips):
             self.d.ungrab_pointer(X.CurrentTime)
             self.pointer_owned = False
             self.d.flush()
+        if not self.drag['preview'] and not self.drag['dwm']:
+            # No overlay needs a stable screenshot. Let the WM keep its last
+            # configure, even if the owner has already moved to another screen.
+            self._cleanup('released_without_preview')
+
+    def _regain(self, now):
+        """Nonblocking handoff. Never grab after release or follow a popup."""
+        due = self.drag.get('regain_at')
+        if due is None or now < due:
+            return True
+        del self.drag['regain_at']
+        if self.qualify(self.parent) != self.identity or self.modal_active() or not self._foreground():
+            self._cleanup('regain_target_changed')
+            return False
+        point = self.root.query_pointer()
+        if not point.mask & X.Button1Mask:
+            self._finish(point.root_x, point.root_y)
+            return False
+        status = self.parent.grab_pointer(False,
+            X.ButtonPressMask | X.ButtonReleaseMask | X.PointerMotionMask,
+            X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE, X.CurrentTime)
+        self.pointer_owned = status == X.GrabSuccess
+        self.log('regain', status=status)
+        if not self.pointer_owned:
+            self._cleanup('regain_rejected')
+            return False
+        # Release could race the round trip to the X server.
+        point = self.root.query_pointer()
+        if not point.mask & X.Button1Mask:
+            self._finish(point.root_x, point.root_y)
+            return False
+        return True
 
     def _tick(self):
         if not self.drag:
@@ -383,6 +404,25 @@ class LiveGrips(base.Grips):
             if self.drag['finishing'] and now >= self.drag['finishing']:
                 return self._cleanup('final_frame_timeout')
             point = self.root.query_pointer()
+            if not self.drag["preview"] and not self.drag["dwm"]:
+                # Coalesce pointer motion. X geometry queries for a disabled preview
+                # previously cost two synchronous round trips for every tick.
+                if not point.mask & X.Button1Mask:
+                    self._finish(point.root_x, point.root_y)
+                    return
+                if not self._regain(now):
+                    return
+                self.drag["target"] = resize_rect(self.drag["original"], self.drag["origin"],
+                    (point.root_x, point.root_y), direction)
+                self._clamp_target()
+                if self.drag["target"] != self.drag["sent"]:
+                    if 'last_configure' in self.drag:
+                        last = self.drag['last_configure']
+                        if last is not None and now - last < self.CONFIGURE_INTERVAL:
+                            return
+                        self.drag['last_configure'] = now
+                    self._request(self.drag["target"])
+                return
             actual = self._geometry()
             dims = (actual[2], actual[3])
             sent = self.drag['sent']
@@ -393,6 +433,8 @@ class LiveGrips(base.Grips):
                     self.log('adopt', sent=list(sent), actual=list(actual))
                 self.drag['sent'] = actual
             if self.drag['finishing']:
+                if self.cache is None:
+                    return self._cleanup('released_without_cache')
                 hide_at = self.drag.get('hide_at')
                 if hide_at and now >= hide_at:
                     return self._cleanup('final_frame_ready')
@@ -409,7 +451,6 @@ class LiveGrips(base.Grips):
                     self.drag['stable'] = stable
                     self._show(actual)
                     if stable >= 2 and not self.drag.get('hide_at'):
-                        self._enforce_final(tuple(actual))
                         self.drag['hide_at'] = now + 0.15
                         self.log('final_settled', rectangle=list(actual), stable=stable, sample=sample)
                     return
@@ -450,17 +491,18 @@ class LiveGrips(base.Grips):
                 self._cleanup('escape', escape_event=event)
                 return
             if event.type == X.ButtonRelease and event.detail == 1:
-                self._finish(event.root_x, event.root_y)
+                if self._foreground():
+                    self._finish(event.root_x, event.root_y)
+                else:
+                    self._cleanup("release_after_focus_loss")
                 return
             if event.type == X.MotionNotify:
                 return  # Latest root pointer position is sampled once per tick.
             if event.type == X.MapNotify:
-                allowed = {self.parent.id, self._ancestor().id}
-                if self.preview is not None:
-                    allowed.add(self.preview.id)
-                allowed.update(w.id for w in self.children.values())
-                if event.window.id not in allowed:
-                    self._cleanup('another_window_mapped')
+                # A tooltip or a notification on another monitor must not cancel
+                # a drag. Stop on actual focus loss, an owned dialog, or unmap.
+                if self.modal_active() or not self._foreground():
+                    self._cleanup('modal_or_focus_change')
             elif event.type == X.PropertyNotify and event.window.id == self.root.id:
                 if event.atom == self.atom('_NET_ACTIVE_WINDOW') and not self._foreground():
                     self._cleanup('active_window_changed')
@@ -475,7 +517,10 @@ class LiveGrips(base.Grips):
     def run(self):
         try:
             while self.running:
-                while self.d.pending_events():
+                # Drain a bounded batch so a motion burst cannot starve a resize.
+                for _ in range(96):
+                    if not self.d.pending_events():
+                        break
                     event = self.d.next_event()
                     try:
                         self.event(event)
@@ -487,7 +532,10 @@ class LiveGrips(base.Grips):
                 if self.drag:
                     if now >= self.next_tick:
                         self._tick()
-                        self.next_tick = max(now + self.INTERVAL, time.monotonic() + .001)
+                        # Keep a steady cadence without replaying missed ticks.
+                        self.next_tick = max(self.next_tick + self.INTERVAL, now + .001)
+                        if self.next_tick <= time.monotonic():
+                            self.next_tick = time.monotonic() + self.INTERVAL
                 elif now-self.last_scan > .25:
                     self.discover()
                     self.last_scan = now

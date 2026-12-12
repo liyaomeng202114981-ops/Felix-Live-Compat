@@ -1,0 +1,1506 @@
+{
+  "meta": {
+    "client": "13.5.4.601858742",
+    "isolated": "Two private GNOME headless 1920x1080 outputs. Xwayland, virtual pointer, two synthetic DMA-BUF inputs, same prefix and settings. No live stream or recording.",
+    "method": "0006 (A), 0007 (B), 0007 (C), 0006 (D). Separate process launches. One preliminary instrumented prototype between A and B is excluded from the comparison. No VK tracing for these four runs. Original drag_analysis thresholds, linear percentiles. CPU from private service only, 100% per logical core. modal_ms = first sustained content after release. Two further fresh 0008 launches (E, F) after tracing an additional top-edge failure. Edge/optical/speed runs are separate.",
+    "caveats": "Frame samples are correlated. Counts are not physical scanouts or independent trials. Long-tail latencies and changes during drag are not guaranteed to improve. Optical runs are separate from primary tests."
+  },
+  "paired": {
+    "0006": {
+      "fast": {
+        "n": 32,
+        "duration_ms": {
+          "p50": 783.96,
+          "p95": 784.99,
+          "max": 786.59
+        },
+        "requests": {
+          "p50": 9.0,
+          "p95": 9.0,
+          "max": 9.0
+        },
+        "steps_with_intermediate_match": 32,
+        "distinct_matches": 139,
+        "matches_per_gesture": {
+          "p50": 4.0,
+          "p95": 7.45,
+          "max": 8.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 75.24,
+          "p95": 133.88,
+          "max": 277.42
+        },
+        "missing_final": 0,
+        "active_samples": 2818,
+        "active_changed_aligned_samples": 608,
+        "first_changed_match_ms": {
+          "p50": 188.56,
+          "p95": 304.39,
+          "max": 402.78
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 63.17,
+          "p95": 89.35,
+          "max": 93.91
+        },
+        "estimated_width_error_px": {
+          "p50": 12.0,
+          "p95": 24.0,
+          "max": 24.0
+        },
+        "samples": 3564,
+        "near_black_samples": 178,
+        "unrecognized_samples": 178,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": {
+          "p50": 35.22,
+          "p95": 74.32,
+          "max": 80.04
+        },
+        "affected": 25
+      },
+      "slow": {
+        "n": 8,
+        "duration_ms": {
+          "p50": 2350.91,
+          "p95": 2351.52,
+          "max": 2351.58
+        },
+        "requests": {
+          "p50": 9.0,
+          "p95": 9.0,
+          "max": 9.0
+        },
+        "steps_with_intermediate_match": 8,
+        "distinct_matches": 64,
+        "matches_per_gesture": {
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 3.9,
+          "p95": 5.71,
+          "max": 6.0
+        },
+        "missing_final": 0,
+        "active_samples": 2291,
+        "active_changed_aligned_samples": 1585,
+        "first_changed_match_ms": {
+          "p50": 142.05,
+          "p95": 211.87,
+          "max": 229.46
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 102.01,
+          "p95": 165.2,
+          "max": 220.1
+        },
+        "estimated_width_error_px": {
+          "p50": 0.0,
+          "p95": 0.0,
+          "max": 24.0
+        },
+        "samples": 2398,
+        "near_black_samples": 34,
+        "unrecognized_samples": 34,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": {
+          "p50": 30.92,
+          "p95": 36.91,
+          "max": 36.99
+        },
+        "affected": 3
+      },
+      "control": {
+        "n": 400,
+        "geometry": {
+          "p50": 4.53,
+          "p95": 10.18,
+          "p99": 21.47,
+          "max": 29.29,
+          "missing": 0
+        },
+        "input": {
+          "p50": 7.18,
+          "p95": 19.03,
+          "p99": 62.59,
+          "max": 123.34,
+          "missing": 0
+        },
+        "both": {
+          "p50": 6.4,
+          "p95": 15.2,
+          "p99": 33.26,
+          "max": 52.93,
+          "missing": 0
+        },
+        "title": {
+          "p50": 95.06,
+          "p95": 146.93,
+          "p99": 165.91,
+          "max": 214.81,
+          "missing": 0
+        },
+        "title_over_100ms": 173,
+        "title_within_50ms": 4,
+        "missed_pair": 0,
+        "cgroup_cpu_percent": 285.4,
+        "modal_ms": [
+          1495.9,
+          726.3,
+          734.8,
+          815.1,
+          1274.5,
+          735.1,
+          774.1,
+          787.8
+        ]
+      },
+      "near_black_per_fast_gesture": [
+        4,
+        1,
+        9,
+        0,
+        7,
+        12,
+        0,
+        1,
+        5,
+        9,
+        13,
+        12,
+        0,
+        24,
+        1,
+        0,
+        4,
+        9,
+        5,
+        5,
+        14,
+        0,
+        1,
+        5,
+        10,
+        0,
+        0,
+        8,
+        4,
+        5,
+        5,
+        5
+      ],
+      "fast_release_ms": [
+        77.08,
+        50.27,
+        77.81,
+        60.17,
+        86.67,
+        70.84,
+        55.42,
+        47.07,
+        52.22,
+        74.79,
+        92.24,
+        72.24,
+        73.5,
+        136.99,
+        88.82,
+        76.47,
+        81.74,
+        57.55,
+        69.78,
+        70.03,
+        113.42,
+        65.15,
+        51.47,
+        61.55,
+        97.01,
+        117.42,
+        75.69,
+        131.34,
+        277.42,
+        100.72,
+        94.59,
+        57.7
+      ]
+    },
+    "0007": {
+      "fast": {
+        "n": 32,
+        "duration_ms": {
+          "p50": 783.96,
+          "p95": 784.74,
+          "max": 785.5
+        },
+        "requests": {
+          "p50": 9.0,
+          "p95": 9.0,
+          "max": 9.0
+        },
+        "steps_with_intermediate_match": 31,
+        "distinct_matches": 115,
+        "matches_per_gesture": {
+          "p50": 4.0,
+          "p95": 6.0,
+          "max": 7.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 76.92,
+          "p95": 137.1,
+          "max": 183.8
+        },
+        "missing_final": 0,
+        "active_samples": 2743,
+        "active_changed_aligned_samples": 474,
+        "first_changed_match_ms": {
+          "p50": 205.36,
+          "p95": 434.41,
+          "max": 502.87
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 67.4,
+          "p95": 94.32,
+          "max": 96.34
+        },
+        "estimated_width_error_px": {
+          "p50": 12.0,
+          "p95": 24.0,
+          "max": 28.0
+        },
+        "samples": 3499,
+        "near_black_samples": 0,
+        "unrecognized_samples": 0,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": null,
+        "affected": 0
+      },
+      "slow": {
+        "n": 8,
+        "duration_ms": {
+          "p50": 2350.71,
+          "p95": 2351.84,
+          "max": 2352.33
+        },
+        "requests": {
+          "p50": 9.0,
+          "p95": 9.0,
+          "max": 9.0
+        },
+        "steps_with_intermediate_match": 8,
+        "distinct_matches": 64,
+        "matches_per_gesture": {
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 3.55,
+          "p95": 8.8,
+          "max": 9.99
+        },
+        "missing_final": 0,
+        "active_samples": 2332,
+        "active_changed_aligned_samples": 1626,
+        "first_changed_match_ms": {
+          "p50": 151.04,
+          "p95": 186.06,
+          "max": 189.48
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 101.98,
+          "p95": 160.58,
+          "max": 176.63
+        },
+        "estimated_width_error_px": {
+          "p50": 0.0,
+          "p95": 0.0,
+          "max": 24.0
+        },
+        "samples": 2442,
+        "near_black_samples": 0,
+        "unrecognized_samples": 0,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": null,
+        "affected": 0
+      },
+      "control": {
+        "n": 400,
+        "geometry": {
+          "p50": 4.36,
+          "p95": 10.13,
+          "p99": 21.96,
+          "max": 25.81,
+          "missing": 0
+        },
+        "input": {
+          "p50": 6.92,
+          "p95": 17.53,
+          "p99": 43.24,
+          "max": 92.44,
+          "missing": 0
+        },
+        "both": {
+          "p50": 6.18,
+          "p95": 15.42,
+          "p99": 32.6,
+          "max": 43.96,
+          "missing": 0
+        },
+        "title": {
+          "p50": 98.33,
+          "p95": 157.63,
+          "p99": 174.29,
+          "max": 183.8,
+          "missing": 0
+        },
+        "title_over_100ms": 188,
+        "title_within_50ms": 2,
+        "missed_pair": 0,
+        "cgroup_cpu_percent": 299.7,
+        "modal_ms": [
+          1340.8,
+          730.8,
+          785.9,
+          743.2,
+          1284.4,
+          720.5,
+          789.2,
+          797.3
+        ]
+      },
+      "near_black_per_fast_gesture": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fast_release_ms": [
+        46.76,
+        101.23,
+        88.89,
+        128.62,
+        113.34,
+        75.85,
+        88.62,
+        75.32,
+        63.54,
+        51.67,
+        110.56,
+        57.7,
+        135.22,
+        61.38,
+        118.61,
+        73.09,
+        67.83,
+        98.14,
+        81.27,
+        107.69,
+        75.72,
+        139.38,
+        67.51,
+        76.45,
+        68.84,
+        49.38,
+        72.87,
+        77.39,
+        183.8,
+        126.39,
+        62.93,
+        121.52
+      ]
+    },
+    "0008": {
+      "fast": {
+        "n": 32,
+        "duration_ms": {
+          "p50": 783.92,
+          "p95": 784.9,
+          "max": 785.15
+        },
+        "requests": {
+          "p50": 9.0,
+          "p95": 9.0,
+          "max": 9.0
+        },
+        "steps_with_intermediate_match": 31,
+        "distinct_matches": 148,
+        "matches_per_gesture": {
+          "p50": 5.0,
+          "p95": 7.45,
+          "max": 8.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 78.52,
+          "p95": 145.37,
+          "max": 151.68
+        },
+        "missing_final": 0,
+        "active_samples": 2878,
+        "active_changed_aligned_samples": 647,
+        "first_changed_match_ms": {
+          "p50": 200.27,
+          "p95": 497.23,
+          "max": 574.85
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 64.85,
+          "p95": 92.34,
+          "max": 97.24
+        },
+        "estimated_width_error_px": {
+          "p50": 12.0,
+          "p95": 24.0,
+          "max": 24.0
+        },
+        "samples": 3604,
+        "near_black_samples": 0,
+        "unrecognized_samples": 0,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": null,
+        "affected": 0
+      },
+      "slow": {
+        "n": 8,
+        "duration_ms": {
+          "p50": 2350.7,
+          "p95": 2351.53,
+          "max": 2351.81
+        },
+        "requests": {
+          "p50": 9.0,
+          "p95": 9.0,
+          "max": 9.0
+        },
+        "steps_with_intermediate_match": 8,
+        "distinct_matches": 64,
+        "matches_per_gesture": {
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 4.37,
+          "p95": 9.9,
+          "max": 10.72
+        },
+        "missing_final": 0,
+        "active_samples": 2339,
+        "active_changed_aligned_samples": 1643,
+        "first_changed_match_ms": {
+          "p50": 126.27,
+          "p95": 179.29,
+          "max": 184.99
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 94.45,
+          "p95": 161.28,
+          "max": 182.66
+        },
+        "estimated_width_error_px": {
+          "p50": 0.0,
+          "p95": 0.0,
+          "max": 24.0
+        },
+        "samples": 2450,
+        "near_black_samples": 0,
+        "unrecognized_samples": 0,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": null,
+        "affected": 0
+      },
+      "control": {
+        "n": 400,
+        "geometry": {
+          "p50": 4.49,
+          "p95": 9.02,
+          "p99": 14.71,
+          "max": 27.19,
+          "missing": 0
+        },
+        "input": {
+          "p50": 6.99,
+          "p95": 16.25,
+          "p99": 34.72,
+          "max": 120.02,
+          "missing": 0
+        },
+        "both": {
+          "p50": 6.3,
+          "p95": 16.03,
+          "p99": 25.84,
+          "max": 43.72,
+          "missing": 0
+        },
+        "title": {
+          "p50": 95.61,
+          "p95": 150.16,
+          "p99": 168.12,
+          "max": 183.54,
+          "missing": 0
+        },
+        "title_over_100ms": 171,
+        "title_within_50ms": 1,
+        "missed_pair": 0,
+        "cgroup_cpu_percent": 294.9,
+        "modal_ms": [
+          1370.7,
+          770.9,
+          null,
+          763.4,
+          1287.9,
+          727.4,
+          759.1,
+          799.2
+        ]
+      },
+      "near_black_per_fast_gesture": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fast_release_ms": [
+        112.79,
+        35.75,
+        78.26,
+        145.96,
+        139.32,
+        65.56,
+        89.86,
+        56.24,
+        78.78,
+        48.65,
+        106.44,
+        93.56,
+        60.92,
+        114.57,
+        45.62,
+        86.95,
+        133.19,
+        65.62,
+        73.56,
+        68.15,
+        144.9,
+        113.95,
+        65.81,
+        51.44,
+        117.89,
+        46.27,
+        104.96,
+        50.26,
+        86.78,
+        36.76,
+        151.68,
+        57.66
+      ]
+    }
+  },
+  "initial_trace": {
+    "owner": {
+      "samples": 5035,
+      "both_bright": 4983,
+      "near_black": 52,
+      "dark_all_probes": 52,
+      "episodes": 8,
+      "incomplete": false
+    },
+    "virtual_output": {
+      "samples": 852,
+      "both_bright": 837,
+      "near_black": 15,
+      "dark_all_probes": 15,
+      "episodes": 8,
+      "incomplete": false
+    },
+    "first_returns": {
+      "arms": {
+        "0": 188
+      },
+      "events": [
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 3914,
+          "duration_us": 78159
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 1442,
+          "duration_us": 28802
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 4084,
+          "duration_us": 25096
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 4002,
+          "duration_us": 13599
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 4483,
+          "duration_us": 4506
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 1522,
+          "duration_us": 34146
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 1854,
+          "duration_us": 31781
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 960,
+          "duration_us": 32259
+        }
+      ]
+    }
+  },
+  "intervention_0_none_1_before_2_after": {
+    "owner": {
+      "samples": 10114,
+      "both_bright": 10039,
+      "near_black": 75,
+      "dark_all_probes": 75,
+      "episodes": 11,
+      "incomplete": false
+    },
+    "virtual_output": {
+      "samples": 1693,
+      "both_bright": 1679,
+      "near_black": 14,
+      "dark_all_probes": 14,
+      "episodes": 11,
+      "incomplete": false
+    },
+    "first_returns": {
+      "arms": {
+        "2": 148,
+        "1": 125,
+        "0": 144
+      },
+      "events": [
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 1870,
+          "duration_us": 35563
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 908,
+          "duration_us": 30762
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 2342,
+          "duration_us": 4282
+        },
+        {
+          "candidates": 1,
+          "arm": 1,
+          "result": 0,
+          "lag_us": 927,
+          "duration_us": 52888
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 4619,
+          "duration_us": 40120
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 4200,
+          "duration_us": 34001
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 1757,
+          "duration_us": 6150
+        },
+        {
+          "candidates": 1,
+          "arm": 1,
+          "result": 0,
+          "lag_us": 3023,
+          "duration_us": 4735
+        },
+        {
+          "candidates": 1,
+          "arm": 1,
+          "result": 0,
+          "lag_us": 3048,
+          "duration_us": 49499
+        },
+        {
+          "candidates": 1,
+          "arm": 1,
+          "result": -1000001004,
+          "lag_us": 1480,
+          "duration_us": 50806
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 967,
+          "duration_us": 34905
+        }
+      ]
+    }
+  },
+  "wait2": {
+    "owner": {
+      "samples": 7224,
+      "both_bright": 7208,
+      "near_black": 16,
+      "dark_all_probes": 16,
+      "episodes": 2,
+      "incomplete": false
+    },
+    "virtual_output": {
+      "samples": 1213,
+      "both_bright": 1210,
+      "near_black": 3,
+      "dark_all_probes": 3,
+      "episodes": 2,
+      "incomplete": false
+    },
+    "first_returns": {
+      "arms": {
+        "0": 287
+      },
+      "events": [
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 1116,
+          "duration_us": 34794
+        },
+        {
+          "candidates": 1,
+          "arm": 0,
+          "result": 0,
+          "lag_us": 4031,
+          "duration_us": 35038
+        }
+      ]
+    },
+    "wait2": {
+      "n": 287,
+      "result": {
+        "0": 287
+      },
+      "microseconds_p50_p95_max": [
+        10.0,
+        206.8,
+        580.0
+      ]
+    }
+  },
+  "wait2_damage": {
+    "owner": {
+      "samples": 7276,
+      "both_bright": 7276,
+      "near_black": 0,
+      "dark_all_probes": 0,
+      "episodes": 0,
+      "incomplete": false
+    },
+    "virtual_output": {
+      "samples": 1192,
+      "both_bright": 1192,
+      "near_black": 0,
+      "dark_all_probes": 0,
+      "episodes": 0,
+      "incomplete": false
+    },
+    "first_returns": {
+      "arms": {
+        "0": 283
+      },
+      "events": []
+    },
+    "wait2": {
+      "n": 283,
+      "result": {
+        "0": 283
+      },
+      "microseconds_p50_p95_max": [
+        7.0,
+        197.9,
+        637.0
+      ]
+    },
+    "pre": {
+      "n": 283,
+      "result": {
+        "1": 283
+      },
+      "microseconds_p50_p95_max": [
+        37.0,
+        149.9,
+        5763.0
+      ]
+    },
+    "post": {
+      "n": 283,
+      "result": {
+        "1": 283
+      },
+      "microseconds_p50_p95_max": [
+        92.0,
+        277.4,
+        2828.0
+      ]
+    }
+  },
+  "damage_only": {
+    "owner": {
+      "samples": 10162,
+      "both_bright": 10162,
+      "near_black": 0,
+      "dark_all_probes": 0,
+      "episodes": 0,
+      "incomplete": false
+    },
+    "virtual_output": {
+      "samples": 1664,
+      "both_bright": 1664,
+      "near_black": 0,
+      "dark_all_probes": 0,
+      "episodes": 0,
+      "incomplete": false
+    },
+    "first_returns": {
+      "arms": {
+        "0": 412
+      },
+      "events": []
+    },
+    "pre": {
+      "n": 412,
+      "result": {
+        "1": 412
+      },
+      "microseconds_p50_p95_max": [
+        36.0,
+        188.2,
+        8721.0
+      ]
+    },
+    "post": {
+      "n": 412,
+      "result": {
+        "1": 410,
+        "0": 2
+      },
+      "microseconds_p50_p95_max": [
+        150.5,
+        530.8,
+        4070.0
+      ]
+    }
+  },
+  "validation": {
+    "0006": {
+      "owner": {
+        "samples": 7300,
+        "both_bright": 7171,
+        "near_black": 129,
+        "dark_all_probes": 129,
+        "episodes": 14,
+        "incomplete": false
+      },
+      "virtual_output": {
+        "samples": 1199,
+        "both_bright": 1174,
+        "near_black": 25,
+        "dark_all_probes": 25,
+        "episodes": 14,
+        "incomplete": false
+      },
+      "Hz40": {
+        "n": 6,
+        "duration_ms": {
+          "p50": 1176.12,
+          "p95": 1178.29,
+          "max": 1178.93
+        },
+        "requests": {
+          "p50": 13.0,
+          "p95": 13.0,
+          "max": 13.0
+        },
+        "steps_with_intermediate_match": 6,
+        "distinct_matches": 25,
+        "matches_per_gesture": {
+          "p50": 4.0,
+          "p95": 5.75,
+          "max": 6.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 126.57,
+          "p95": 174.68,
+          "max": 186.16
+        },
+        "missing_final": 0,
+        "active_samples": 757,
+        "active_changed_aligned_samples": 109,
+        "first_changed_match_ms": {
+          "p50": 349.82,
+          "p95": 557.06,
+          "max": 577.93
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 68.41,
+          "p95": 88.18,
+          "max": 93.76
+        },
+        "estimated_width_error_px": {
+          "p50": 8.0,
+          "p95": 16.0,
+          "max": 16.0
+        },
+        "samples": 922,
+        "near_black_samples": 49,
+        "unrecognized_samples": 49,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": {
+          "p50": 35.69,
+          "p95": 130.31,
+          "max": 156.54
+        },
+        "affected": 4
+      },
+      "Hz90": {
+        "n": 6,
+        "duration_ms": {
+          "p50": 523.11,
+          "p95": 523.71,
+          "max": 523.77
+        },
+        "requests": {
+          "p50": 7.0,
+          "p95": 7.0,
+          "max": 7.0
+        },
+        "steps_with_intermediate_match": 6,
+        "distinct_matches": 15,
+        "matches_per_gesture": {
+          "p50": 2.0,
+          "p95": 4.5,
+          "max": 5.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 125.39,
+          "p95": 143.25,
+          "max": 143.86
+        },
+        "missing_final": 0,
+        "active_samples": 340,
+        "active_changed_aligned_samples": 79,
+        "first_changed_match_ms": {
+          "p50": 205.65,
+          "p95": 341.93,
+          "max": 354.13
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 53.65,
+          "p95": 92.53,
+          "max": 93.79
+        },
+        "estimated_width_error_px": {
+          "p50": 20.0,
+          "p95": 36.0,
+          "max": 40.0
+        },
+        "samples": 507,
+        "near_black_samples": 26,
+        "unrecognized_samples": 26,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": {
+          "p50": 38.36,
+          "p95": 66.51,
+          "max": 71.26
+        },
+        "affected": 5
+      }
+    },
+    "0007": {
+      "owner": {
+        "samples": 7356,
+        "both_bright": 7356,
+        "near_black": 0,
+        "dark_all_probes": 0,
+        "episodes": 0,
+        "incomplete": false
+      },
+      "virtual_output": {
+        "samples": 1224,
+        "both_bright": 1224,
+        "near_black": 0,
+        "dark_all_probes": 0,
+        "episodes": 0,
+        "incomplete": false
+      },
+      "Hz40": {
+        "n": 6,
+        "duration_ms": {
+          "p50": 1175.94,
+          "p95": 1177.79,
+          "max": 1178.14
+        },
+        "requests": {
+          "p50": 13.0,
+          "p95": 13.0,
+          "max": 13.0
+        },
+        "steps_with_intermediate_match": 6,
+        "distinct_matches": 49,
+        "matches_per_gesture": {
+          "p50": 8.5,
+          "p95": 9.75,
+          "max": 10.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 109.36,
+          "p95": 149.38,
+          "max": 157.51
+        },
+        "missing_final": 0,
+        "active_samples": 841,
+        "active_changed_aligned_samples": 236,
+        "first_changed_match_ms": {
+          "p50": 184.0,
+          "p95": 335.06,
+          "max": 377.08
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 56.81,
+          "p95": 90.46,
+          "max": 94.9
+        },
+        "estimated_width_error_px": {
+          "p50": 8.0,
+          "p95": 16.0,
+          "max": 16.0
+        },
+        "samples": 992,
+        "near_black_samples": 0,
+        "unrecognized_samples": 0,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": null,
+        "affected": 0
+      },
+      "Hz90": {
+        "n": 6,
+        "duration_ms": {
+          "p50": 522.77,
+          "p95": 526.92,
+          "max": 528.15
+        },
+        "requests": {
+          "p50": 7.0,
+          "p95": 7.0,
+          "max": 7.0
+        },
+        "steps_with_intermediate_match": 6,
+        "distinct_matches": 14,
+        "matches_per_gesture": {
+          "p50": 2.0,
+          "p95": 3.0,
+          "max": 3.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 99.33,
+          "p95": 130.57,
+          "max": 137.18
+        },
+        "missing_final": 0,
+        "active_samples": 332,
+        "active_changed_aligned_samples": 47,
+        "first_changed_match_ms": {
+          "p50": 247.66,
+          "p95": 371.3,
+          "max": 393.69
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 77.73,
+          "p95": 96.85,
+          "max": 96.91
+        },
+        "estimated_width_error_px": {
+          "p50": 20.0,
+          "p95": 36.0,
+          "max": 36.0
+        },
+        "samples": 489,
+        "near_black_samples": 0,
+        "unrecognized_samples": 0,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": null,
+        "affected": 0
+      }
+    },
+    "0008": {
+      "owner": {
+        "samples": 7427,
+        "both_bright": 7427,
+        "near_black": 0,
+        "dark_all_probes": 0,
+        "episodes": 0,
+        "incomplete": false
+      },
+      "virtual_output": {
+        "samples": 1205,
+        "both_bright": 1205,
+        "near_black": 0,
+        "dark_all_probes": 0,
+        "episodes": 0,
+        "incomplete": false
+      },
+      "Hz40": {
+        "n": 6,
+        "duration_ms": {
+          "p50": 1175.82,
+          "p95": 1177.35,
+          "max": 1177.76
+        },
+        "requests": {
+          "p50": 13.0,
+          "p95": 13.0,
+          "max": 13.0
+        },
+        "steps_with_intermediate_match": 6,
+        "distinct_matches": 48,
+        "matches_per_gesture": {
+          "p50": 7.0,
+          "p95": 11.75,
+          "max": 12.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 105.89,
+          "p95": 178.21,
+          "max": 180.94
+        },
+        "missing_final": 0,
+        "active_samples": 827,
+        "active_changed_aligned_samples": 227,
+        "first_changed_match_ms": {
+          "p50": 151.54,
+          "p95": 381.82,
+          "max": 411.77
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 58.29,
+          "p95": 93.09,
+          "max": 97.28
+        },
+        "estimated_width_error_px": {
+          "p50": 8.0,
+          "p95": 16.0,
+          "max": 16.0
+        },
+        "samples": 987,
+        "near_black_samples": 0,
+        "unrecognized_samples": 0,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": null,
+        "affected": 0
+      },
+      "Hz90": {
+        "n": 6,
+        "duration_ms": {
+          "p50": 523.13,
+          "p95": 524.54,
+          "max": 524.85
+        },
+        "requests": {
+          "p50": 7.0,
+          "p95": 7.0,
+          "max": 7.0
+        },
+        "steps_with_intermediate_match": 6,
+        "distinct_matches": 19,
+        "matches_per_gesture": {
+          "p50": 3.0,
+          "p95": 4.0,
+          "max": 4.0
+        },
+        "release_to_stable_onset_ms": {
+          "p50": 104.4,
+          "p95": 126.62,
+          "max": 131.37
+        },
+        "missing_final": 0,
+        "active_samples": 371,
+        "active_changed_aligned_samples": 91,
+        "first_changed_match_ms": {
+          "p50": 82.5,
+          "p95": 272.95,
+          "max": 275.1
+        },
+        "matched_geometry_to_title_ms": {
+          "p50": 64.96,
+          "p95": 89.53,
+          "max": 94.81
+        },
+        "estimated_width_error_px": {
+          "p50": 16.0,
+          "p95": 36.0,
+          "max": 36.0
+        },
+        "samples": 523,
+        "near_black_samples": 0,
+        "unrecognized_samples": 0,
+        "near_black_after_final_title": 0,
+        "time_to_next_nonblack_ms": null,
+        "affected": 0
+      }
+    }
+  },
+  "edges_0007": {
+    "fixed": {
+      "motions": 6,
+      "stable": 6,
+      "samples": 690,
+      "black": 0
+    },
+    "right": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 225,
+      "black": 0
+    },
+    "bottom": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 223,
+      "black": 0
+    },
+    "top": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 199,
+      "black": 8
+    },
+    "top_right": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 234,
+      "black": 0
+    },
+    "bottom_left": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 233,
+      "black": 0
+    },
+    "bottom_right": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 230,
+      "black": 0
+    },
+    "left": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 230,
+      "black": 0
+    },
+    "top_left": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 233,
+      "black": 0
+    }
+  },
+  "top_vertical": {
+    "0007_counters": {
+      "n": 24,
+      "samples": 2551,
+      "affected": 1,
+      "near_black": 9,
+      "unknown": 0,
+      "correct_ends": 24,
+      "watched_first": 426,
+      "hit": 422
+    },
+    "0007_trace": {
+      "n": 40,
+      "samples": 4157,
+      "affected": 1,
+      "near_black": 13,
+      "unknown": 0,
+      "correct_ends": 40
+    },
+    "0008_counters": {
+      "n": 40,
+      "samples": 4228,
+      "affected": 0,
+      "near_black": 0,
+      "unknown": 0,
+      "correct_ends": 40,
+      "watched_first": 711,
+      "hit": 710
+    },
+    "failure": {
+      "older_target_height": 742,
+      "actual_height": 730,
+      "present_result": -1000001004,
+      "first_dark_sample_after_return_us": 2274,
+      "near_black_samples": 13,
+      "first_to_last_read_ms": 118.205
+    },
+    "scope": "Top-edge both directions. 0007_trace has extra per-submit logging. Skipped calls include subsequent submits. Skip count is not an estimate of black frames prevented.",
+    "0008_skips": 37
+  },
+  "edges_0008": {
+    "bottom": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 215,
+      "black": 0
+    },
+    "bottom_left": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 241,
+      "black": 0
+    },
+    "bottom_right": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 237,
+      "black": 0
+    },
+    "fixed": {
+      "motions": 6,
+      "stable": 6,
+      "samples": 724,
+      "black": 0
+    },
+    "left": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 237,
+      "black": 0
+    },
+    "right": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 231,
+      "black": 0
+    },
+    "top": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 198,
+      "black": 0
+    },
+    "top_left": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 237,
+      "black": 0
+    },
+    "top_right": {
+      "motions": 2,
+      "stable": 2,
+      "samples": 246,
+      "black": 0
+    }
+  }
+}

@@ -15,6 +15,7 @@
 
 felix_live.py 扫描 webcast_mate/*/直播伴侣.exe，选择版本号最大的目录，并读取 launcher/compatibility.json：
 
+- `ui-preview` 表示独立前缀已验证窗口行为和双屏预览，音画与开播仍需分开验收。详见[缩放验证](DISPLAY_RESIZE.md)。
 - verified：该版本做过窗口/全屏采集验收。
 - unverified：未登记，仍用通用锚点启动，日志标记 compat=unverified，不静默失败。
 - manifest-missing：清单未铺开，继续启动并记录。

@@ -10,6 +10,8 @@ Felix Live Compat 为官方 Windows 客户端提供 Linux 兼容组件与安装�
 
 图文发布：[三张 3:4 高清配图与文案打包下载](docs/media/felix-live-compat-social-3x4.zip?raw=true) · [可直接复制的短文案](docs/media/social-caption.txt)
 
+**开发分支 · 0008**　[双屏共享、拖动与黑帧复测](docs/DISPLAY_RESIZE.md)。本次只更新源码，下载区的预发行包仍是原版。
+
 ## 现在能做什么
 
 - **直接添加全屏和窗口素材**：在伴侣里发起选择，Ubuntu 弹出对应的系统共享框，授权后显示画面。这条 DMA-BUF／WGC 采集链路不经过虚拟摄像头，无需采集卡。

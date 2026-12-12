@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright 2026 Felix Li, with OpenAI Codex assistance.
-"""Run with xvfb-run on a disposable X server."""
+"""Run on a disposable X server. See docs/DISPLAY_RESIZE.md."""
 
 import os
 from pathlib import Path
@@ -18,6 +18,9 @@ OPAQUE = 0xffffffff
 WINDOW_CLASS = "FelixExitDialogTest"
 
 
+@unittest.skipUnless(os.environ.get("DISPLAY") and
+                     os.environ["DISPLAY"] == os.environ.get("FELIX_TEST_XVFB"),
+                     "Use xvfb-run with FELIX_TEST_XVFB set to its temporary display")
 class PopupFirstPaintTest(unittest.TestCase):
     def setUp(self):
         self.display = display.Display()
@@ -58,9 +61,9 @@ class PopupFirstPaintTest(unittest.TestCase):
         window.set_wm_class(WINDOW_CLASS, WINDOW_CLASS)
         window.change_property(self.atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [pid])
 
-    def popup(self, pid, opacity=None):
+    def popup(self, pid, opacity=None, size=(280,162)):
         window = self.root.create_window(
-            25, 25, 280, 162, 0, 32, X.InputOutput, self.visual,
+            25, 25, *size, 0, 32, X.InputOutput, self.visual,
             colormap=self.colormap, background_pixel=OPAQUE, border_pixel=0,
         )
         self.identify(window, pid)
@@ -100,6 +103,19 @@ class PopupFirstPaintTest(unittest.TestCase):
         time.sleep(.06)
         self.assertEqual(self.opacity(matched), 0)
         self.paint(matched, 0xffe52650, (150, 110, 110, 33))
+        self.wait_for(lambda: self.opacity(matched) is None and self.marker(matched) is None)
+
+    def test_scaled_popup_and_unknown_geometry(self):
+        self.stop_observer()
+        self.observer = subprocess.Popen(self.command, stdout=subprocess.DEVNULL,
+                                         env=os.environ | {"FELIX_GUEST_DPI": "120"})
+        self.wait_for(lambda: self.root.get_attributes().all_event_masks & X.SubstructureNotifyMask)
+        unscaled = self.popup(os.getpid())
+        matched = self.popup(os.getpid(), size=(350,203))
+        self.wait_for(lambda: self.opacity(matched) == 0)
+        self.assert_released(unscaled, None)
+        self.paint(matched, 0xff252525, (0, 0, 350, 203))
+        self.paint(matched, 0xffe52650, (187, 137, 138, 42))
         self.wait_for(lambda: self.opacity(matched) is None and self.marker(matched) is None)
 
     def test_clean_stop_restores_opacity(self):

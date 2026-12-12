@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright 2026 Felix Li, with OpenAI Codex assistance.
-"""Run with xvfb-run on a disposable X server."""
+"""Run on a disposable X server. See docs/DISPLAY_RESIZE.md."""
 
 import os
 import struct
@@ -13,6 +13,9 @@ from Xlib import X, Xatom, display, error
 from window_surface_state import SurfaceState
 
 
+@unittest.skipUnless(os.environ.get("DISPLAY") and
+                     os.environ["DISPLAY"] == os.environ.get("FELIX_TEST_XVFB"),
+                     "Use xvfb-run with FELIX_TEST_XVFB set to its temporary display")
 class SurfaceReadRaceTest(unittest.TestCase):
     def setUp(self):
         self.connection = display.Display()
@@ -43,6 +46,27 @@ class SurfaceReadRaceTest(unittest.TestCase):
         rectangles = self.parent.shape_get_rectangles(2).rectangles
         return (max(r.x + r.width for r in rectangles),
                 max(r.y + r.height for r in rectangles))
+
+    def test_previous_full_band_input_after_growth(self):
+        rows = [(0, y, 900, min(4, 650-y)) for y in range(0, 650, 4)]
+        self.parent.shape_rectangles(0, 2, 0, 0, 0, rows)
+        self.state.check()
+        self.parent.configure(width=990, height=720)
+        self.connection.sync()
+        self.state.check(refresh_clients=False)
+        self.assertEqual(self.input_extent(), (990, 720))
+
+    def test_click_through_band_is_not_replaced(self):
+        rows = [(0, y, 900, min(4, 650-y)) for y in range(0, 650, 4)]
+        self.parent.shape_rectangles(0, 2, 0, 0, 0, rows)
+        self.state.check()
+        self.parent.configure(width=990, height=720)
+        self.parent.shape_rectangles(0, 2, 0, 0, 0, rows[:5]+rows[6:])
+        self.connection.sync()
+        self.state.check(refresh_clients=False)
+        self.assertEqual(self.input_extent(), (900, 650))
+        self.assertEqual(sum(r.width*r.height for r in self.parent.shape_get_rectangles(2).rectangles),
+                         900 * 646)
 
     def test_resize_checks_reuse_connection_atom_ids(self):
         with patch.object(self.connection, "intern_atom", side_effect=AssertionError("atom round trip")):

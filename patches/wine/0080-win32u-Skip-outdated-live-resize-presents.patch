@@ -1,0 +1,71 @@
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -26,4 +26,7 @@
+
+ #include <limits.h>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <time.h>
+ #include <math.h>
+ #include <dlfcn.h>
+@@ -6230,4 +6233,53 @@
+ }
+
++/* Felix Li: X11 Electron lab only. Leave managed swapchains and unrelated
++ * clients alone. A failed present has no fresh drawable to copy. */
++static BOOL felix_expired_resize( VkExtent2D size )
++{
++    const char *hint = getenv( "FELIX_UI_RESIZE_HINT" );
++    struct resize_hint { int64_t ns; uint32_t width, height; } recent[4];
++    char args[1024], *end, *name;
++    struct timespec ts;
++    struct stat st;
++    int64_t now;
++    ssize_t n;
++    int fd, i;
++
++    if (!hint || hint[0] != '/') return FALSE;
++    if ((fd = open( "/proc/self/cmdline", O_RDONLY | O_CLOEXEC )) < 0) return FALSE;
++    n = read( fd, args, sizeof(args) );
++    close( fd );
++    if (n <= 0 || !(end = memchr( args, 0, n )) ||
++        !memchr( end + 1, 0, args + n - end - 1 )) return FALSE;
++    name = strrchr( args, '\\' );
++    if (strcmp( name ? name + 1 : args, "直播伴侣.exe" ) || strcmp( end + 1, "--type=gpu-process" ))
++        return FALSE;
++
++    if ((fd = open( hint, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC )) < 0) return FALSE;
++    n = -1;
++    if (!fstat( fd, &st ) && S_ISREG(st.st_mode) && st.st_uid == getuid() && !(st.st_mode & 077) &&
++        st.st_size > 0 && st.st_size <= sizeof(recent) && !(st.st_size % sizeof(recent[0])))
++        n = read( fd, recent, sizeof(recent) );
++    close( fd );
++    if (n <= 0 || n != st.st_size || clock_gettime( CLOCK_MONOTONIC, &ts )) return FALSE;
++    now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
++    for (i = 0; i < n / sizeof(recent[0]); ++i)
++        if (recent[i].ns >= now - 350000000 && recent[i].ns <= now &&
++            recent[i].width == size.width && recent[i].height == size.height)
++        {
++            /* Optional offline validation. Never create a log in the client. */
++            char path[1024];
++            if (snprintf( path, sizeof(path), "%s.skips", hint ) < sizeof(path) &&
++                (fd = open( path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC )) >= 0)
++            {
++                if (!fstat( fd, &st ) && S_ISREG(st.st_mode) && st.st_uid == getuid() && !(st.st_mode & 077))
++                    if (write( fd, "+", 1 ) < 0) { /* observation is optional */ }
++                close( fd );
++            }
++            return TRUE;
++        }
++    return FALSE;
++}
++
+ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentInfoKHR *client_present_info )
+ {
+@@ -6517,4 +6569,6 @@
+         RECT client_rect;
+
++        if (!swapchain->managed && swapchain_res == VK_ERROR_OUT_OF_DATE_KHR &&
++            felix_expired_resize( swapchain->extents )) continue;
+         if (!swapchain->managed || !swapchain->managed->discard)
+             client_surface_present( surface->client );

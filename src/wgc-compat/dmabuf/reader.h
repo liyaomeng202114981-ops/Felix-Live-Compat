@@ -50,6 +50,19 @@ class GpuReader {
     ComPtr<ID3D11Device> keeper_;
     bool wanted_{false}, failed_{false};
 
+    bool interrupted_{false};
+
+    bool disconnected(LONG code) {
+        if (code != GPU_SOURCE_DISCONNECTED || command_.source < GPU_SOURCE_FIRST_MONITOR ||
+            command_.source >= GPU_SOURCE_MONITOR_PROXY) return false;
+        // Only native monitor slots can resume. Do not carry any GPU resources
+        // across Portal sessions. Queue locks have already been released here.
+        call_(funcs_, GPU_CLOSE, &command_);
+        keeper_.Reset();
+        interrupted_ = true;
+        return true;
+    }
+
     void fail(const char *operation, LONG code) {
         char message[128];
         snprintf(message, sizeof(message), "FelixWgcGpu %s failed (%ld)", operation, code);
@@ -91,6 +104,7 @@ public:
     }
     bool wanted() const { return wanted_; }
     bool failed() const { return failed_; }
+    bool interrupted() const { return interrupted_; }
 
     bool read(ID3D11Device *device, const D3D11_TEXTURE2D_DESC &description,
               ComPtr<ID3D11Texture2D> &texture, Size &content, GpuWorkTiming &timing) {
@@ -106,7 +120,7 @@ public:
         auto start = command_.trace ? CaptureClock::now() : CaptureClock::time_point{};
         const LONG next = call_(funcs_, GPU_NEXT, &command_);
         if (command_.trace) timing.next_ns = elapsed_ns(start);
-        if (next == 1) return false;
+        if (next == 1 || disconnected(next)) return false;
         if (next) { fail("receive DMA-BUF", next); return false; }
 
         if (command_.trace) start = CaptureClock::now();
@@ -142,7 +156,9 @@ public:
         if (command_.trace) timing.dxvk_ns = elapsed_ns(start);
         const LONG copied = call_(funcs_, GPU_COPY, &command_);
         interop->ReleaseSubmissionQueue();
+        if (disconnected(copied)) return false;
         if (copied) { fail("GPU crop copy", copied); return false; }
+        interrupted_ = false;
         if (command_.trace) timing.native = command_.timing;
         content = {static_cast<INT32>(command_.frame.crop_width), static_cast<INT32>(command_.frame.crop_height)};
         return true;

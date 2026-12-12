@@ -73,6 +73,12 @@
   "policy": "The compatibility payload lives outside the versioned client directory and is applied on every launch. Unknown client versions still start with generic detection; they are logged as unverified instead of being blocked.",
   "versions": [
     {
+      "version": "13.5.4.601858742",
+      "status": "ui-preview",
+      "tested": "2026-12-12",
+      "notes": "Dual display and resize candidate 0008. Tested on an isolated prefix. No broadcast, audio or recording retest."
+    },
+    {
       "version": "13.5.3.594779824",
       "status": "verified",
       "tested": "2026-12-06",

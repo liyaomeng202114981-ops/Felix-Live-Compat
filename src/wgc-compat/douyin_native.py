@@ -14,10 +14,10 @@ import sys
 import time
 
 from gi.repository import GLib, GLibUnix
-from portal_title import SelectedWindowTitle
+from portal_title import SelectedWindowTitle, display_title
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wayland-capture"))
-from portal import MonitorSession, WindowSession
+from portal import MONITOR, MaterialSession, MonitorSession, WindowSession
 
 LAYERS = "VK_LAYER_FELIX_wgc_dmabuf"
 WINDOW_TITLE = "Felix Wayland Window"
@@ -75,25 +75,49 @@ def open_owner(directory):
     return None
 
 
-def relay(mode, payload, directory=None, *, running_owner=False, parent_window=""):
+def monitor_title(properties, token, monitor_state=None):
+    # Names are cosmetic. Never choose a stream by display order or size.
+    pos = properties.get("position")
+    if isinstance(pos, (tuple, list)) and len(pos) == 2 and all(type(p) is int for p in pos):
+        if monitor_state:
+            physical, logical = monitor_state[1:3]
+            outputs = [spec[0] for x, y, _scale, _rot, _main, monitors, _flags in logical
+                       if (x, y) == tuple(pos) for spec in monitors]
+            if len(outputs) == 1:
+                for spec, _modes, props in physical:
+                    if spec[0] == outputs[0]:
+                        name = props.get('display-name') or 'Ubuntu 显示器'
+                        return display_title(f"{name} · {outputs[0]}")
+        return f"Ubuntu 显示器 ({pos[0]}, {pos[1]})"
+    return f"Ubuntu 显示器 · {token}"
+
+
+def current_displays(bus):
+    from gi.repository import Gio
+    service = "org.gnome.Mutter.DisplayConfig"
+    try:
+        return bus.call_sync(service, "/org/gnome/Mutter/DisplayConfig", service,
+                             "GetCurrentState", None, None, Gio.DBusCallFlags.NO_AUTO_START,
+                             300, None).unpack()
+    except GLib.Error:
+        return None
+
+
+def relay(mode, payload, directory=None, *, running_owner=False, parent_window="",
+          monitor_index=None):
     directory = runtime_dir(directory)
+    if monitor_index is not None and (mode != "monitor" or directory.name != str(monitor_index)):
+        raise ValueError("Monitor directory does not match requested slot")
     wait_seconds = 240 if running_owner else 150
-    if mode == "monitor":
-        state_root = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
-        state_dir = state_root / "felix-live-compat" / directory.parent.name
-        state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        token_path = state_dir / "monitor-restore-token"
-    else:
-        token_path = None
-    session = (MonitorSession(wait_seconds, token_path=token_path) if mode == "monitor"
-               else WindowSession(wait_seconds))
+    proxy = mode == "window" and running_owner and directory.name.isdecimal()
+    session_class = MonitorSession if mode == "monitor" else MaterialSession if proxy else WindowSession
+    session = session_class(wait_seconds)
     child = None
     owner = None
-    terminating = False
     title_path = directory / "source-title"
     # The running in-app owner is already settled. Keep its initial frame,
     # including when the selected window is idle and sends no updates.
-    immediate = running_owner and mode == "window" and directory.name.isdecimal()
+    immediate = proxy or (mode == "monitor" and running_owner)
     titled_window = mode == "window" and running_owner and os.environ.get("FELIX_WGC_DYNAMIC_TITLE") == "1"
     try:
         if titled_window:
@@ -101,19 +125,23 @@ def relay(mode, payload, directory=None, *, running_owner=False, parent_window="
                 node, fd = session.select("直播伴侣", parent_window)
         else:
             node, fd = session.select("直播伴侣", parent_window)
-        worker = payload / "window-stream"
-        sync_worker = payload / "window-stream-explicit-sync"
-        interactive_worker = payload / "window-stream-interactive"
-        if mode == "window" and sync_worker.is_file():
-            worker = sync_worker
-        if immediate and interactive_worker.is_file():
-            worker = interactive_worker
-        arguments = [str(worker), str(render_node()), str(fd), str(node),
-                     str(directory / "frames.sock")]
-        if mode == "monitor":
-            arguments.append("--monitor")
         try:
-            if titled_window:
+            is_monitor = session.selected_type(session.properties) == MONITOR
+            worker = payload / "window-stream"
+            sync_worker = payload / "window-stream-explicit-sync"
+            interactive_worker = payload / "window-stream-interactive"
+            if not is_monitor and sync_worker.is_file():
+                worker = sync_worker
+            if proxy and not is_monitor and interactive_worker.is_file():
+                worker = interactive_worker
+            arguments = [str(worker), str(render_node()), str(fd), str(node),
+                         str(directory / "frames.sock")]
+            if is_monitor:
+                arguments.append("--monitor")
+                if proxy:
+                    label = monitor_title(session.properties, directory.name, current_displays(session.bus))
+                    title_path.write_text(label + "\n", encoding="utf-8")
+            elif titled_window:
                 with suppress(OSError):
                     title_path.write_text(selection.title + "\n", encoding="utf-8")
             deliver = directory / "deliver"
@@ -121,11 +149,12 @@ def relay(mode, payload, directory=None, *, running_owner=False, parent_window="
                 owner = open_owner(directory)
                 if owner is None:
                     return
+                (directory / "source-kind").write_text("M" if is_monitor else "F", encoding="ascii")
                 deliver.touch(mode=0o600)
             worker_env = os.environ | {"FELIX_WGC_START_GATE": str(deliver)}
-            if worker == interactive_worker:
+            if immediate:
                 worker_env["FELIX_WGC_RETAIN_FIRST"] = "1"
-            if running_owner and mode == "window":
+            if running_owner:
                 worker_env["FELIX_WGC_SIZE_FILE"] = str(directory / "source-size")
                 worker_env["FELIX_WGC_FIRST_LEASE_FILE"] = str(directory / "first-lease")
             child = subprocess.Popen(
@@ -169,14 +198,12 @@ def relay(mode, payload, directory=None, *, running_owner=False, parent_window="
 
         GLib.timeout_add(200, check_live)
         def terminate():
-            nonlocal terminating
-            terminating = True
             loop.quit()
             return GLib.SOURCE_REMOVE
         GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, terminate)
         loop.run()
     finally:
-        if titled_window:
+        if proxy or titled_window:
             with suppress(OSError):
                 title_path.unlink(missing_ok=True)
         if owner is not None:
@@ -188,11 +215,7 @@ def relay(mode, payload, directory=None, *, running_owner=False, parent_window="
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-        # An explicit Portal Close invalidates the restore token on GNOME 50.
-        # For monitor capture, let the D-Bus connection close the session instead,
-        # so a normal app quit also keeps the token for the next start.
-        if mode != "monitor" and not terminating:
-            session.close()
+        session.close()
 
 
 if __name__ == "__main__":
@@ -202,6 +225,7 @@ if __name__ == "__main__":
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--running-owner", action="store_true")
     parser.add_argument("--parent-window", default="")
+    parser.add_argument("--monitor-index", type=int)
     args = parser.parse_args()
     relay(args.mode, args.payload, args.directory, running_owner=args.running_owner,
-          parent_window=args.parent_window)
+          parent_window=args.parent_window, monitor_index=args.monitor_index)

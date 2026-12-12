@@ -246,16 +246,19 @@ HWND prepare_proxy(HINSTANCE instance, const std::wstring &directory, DWORD toke
     FILE *file = _wfopen(answer.c_str(), L"r");
     if (!file) return nullptr;
     LONG width{}, height{};
-    const int read = std::fscanf(file, "%ld %ld", &width, &height);
+    char kind{};
+    const int read = std::fscanf(file, "%ld %ld %c", &width, &height, &kind);
     std::fclose(file);
-    if (read != 2 || width < 1 || width > 8192 || height < 1 || height > 8192)
+    if (read != 3 || (kind != WINDOW_REQUEST && kind != MONITOR_REQUEST) ||
+        !proxy_token_valid(token) || width < 1 || width > 4096 || height < 1 || height > 4096)
         return nullptr;
+    const DWORD source = kind == MONITOR_REQUEST ? (GPU_SOURCE_MONITOR_PROXY | token) : token;
     const auto title = read_title(title_file);
     constexpr DWORD style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
     const HWND proxy = CreateWindowExW(style, wgc::fixture_class, title.c_str(), WS_POPUP,
                                        48, 80, width, height, nullptr, nullptr, instance, nullptr);
     if (!proxy) return nullptr;
-    if (!SetPropW(proxy, wgc::proxy_property, reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(token))) ||
+    if (!SetPropW(proxy, wgc::proxy_property, reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(source))) ||
         !SetLayeredWindowAttributes(proxy, 0, 0, LWA_ALPHA)) {
         DestroyWindow(proxy);
         return nullptr;
@@ -343,7 +346,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     ULONGLONG finish_by{};
     ULONGLONG tray_finish_by{};
     int pending_tray_action = -1;
-    DWORD token = GetTickCount();
+    DWORD token = GetTickCount() % GPU_SOURCE_FIRST_MONITOR;
     std::wstring directory;
     std::wstring label;
 
@@ -425,7 +428,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (!dialog && picker.window != last_picker) {
             last_picker = picker.window;
             if (last_picker) {
-                if (++token < GPU_SOURCE_FIRST_WINDOW) token = GPU_SOURCE_FIRST_WINDOW;
+                if (!proxy_token_valid(++token)) token = GPU_SOURCE_FIRST_WINDOW;
                 directory = captures + L"\\" + std::to_wstring(token);
                 if (CreateDirectoryW(directory.c_str(), nullptr)) {
                     if (!request(base, token)) {

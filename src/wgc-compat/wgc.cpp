@@ -23,8 +23,10 @@ bool fixture_title(wchar_t (&value)[128]) {
 unsigned portal_source(HWND window) {
     if (!GetEnvironmentVariableW(L"FELIX_WGC_AUTO_DIR", nullptr, 0)) return 0;
     const auto value = reinterpret_cast<UINT_PTR>(GetPropW(window, proxy_property));
-    return value == GPU_SOURCE_WINDOW || (value >= GPU_SOURCE_FIRST_WINDOW && value <= UINT32_MAX)
-        ? static_cast<unsigned>(value) : 0;
+    if (value > UINT32_MAX) return 0;
+    const auto source = static_cast<unsigned>(value);
+    return source == GPU_SOURCE_WINDOW || proxy_token_valid(source & ~GPU_SOURCE_MONITOR_PROXY)
+        ? source : 0;
 }
 
 DWORD fixture_process(HWND window) {
@@ -63,22 +65,27 @@ bool monitor_source_enabled() {
         GetEnvironmentVariableW(L"FELIX_WGC_GPU_UNIXLIB", nullptr, 0);
 }
 
-struct MonitorEnumeration { HMONITOR handle{}; unsigned count{}; };
+struct MonitorLookup { HMONITOR monitor{}; unsigned index{}; unsigned count{}; bool found{}; };
 
 BOOL CALLBACK record_monitor(HMONITOR handle, HDC, RECT *, LPARAM value) {
-    auto &result = *reinterpret_cast<MonitorEnumeration *>(value);
-    result.handle = handle;
+    auto &result = *reinterpret_cast<MonitorLookup *>(value);
+    if (handle == result.monitor) {
+        result.index = result.count;
+        result.found = true;
+    }
     ++result.count;
     return TRUE;
 }
 
-bool authorized_monitor(HMONITOR monitor, MONITORINFOEXW &info) {
-    MonitorEnumeration result;
-    if (!monitor || !EnumDisplayMonitors(nullptr, nullptr, record_monitor,
-                                         reinterpret_cast<LPARAM>(&result)))
+bool authorized_monitor(HMONITOR monitor, MONITORINFOEXW &info, unsigned &index) {
+    if (!monitor) return false;
+    MonitorLookup result{monitor};
+    if (!EnumDisplayMonitors(nullptr, nullptr, record_monitor,
+                             reinterpret_cast<LPARAM>(&result)))
         return false;
-    return result.count == 1 && result.handle == monitor &&
-           GetMonitorInfoW(monitor, &info) && (info.dwFlags & MONITORINFOF_PRIMARY);
+    if (!result.found || !GetMonitorInfoW(monitor, &info)) return false;
+    index = result.index;
+    return true;
 }
 
 struct Target : IUnknown {
@@ -101,9 +108,10 @@ public:
     static constexpr const wchar_t *name = item_class;
     CaptureItem(HWND window, DWORD process)
         : window_(window), process_(process), source_(portal_source(window)), initial_(client_size(window)) {}
-    CaptureItem(HMONITOR monitor, const MONITORINFOEXW &info)
+    CaptureItem(HMONITOR monitor, const MONITORINFOEXW &info, unsigned index)
         : monitor_(monitor), source_(GetEnvironmentVariableW(L"FELIX_WGC_AUTO_DIR", nullptr, 0)
-                                    ? GPU_SOURCE_MONITOR : GPU_SOURCE_STATIC),
+                                    ? static_cast<unsigned>(GPU_SOURCE_FIRST_MONITOR) + index
+                                    : static_cast<unsigned>(GPU_SOURCE_STATIC)),
           initial_{info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top} {
         memcpy(monitor_name_, info.szDevice, sizeof(monitor_name_));
     }
@@ -444,6 +452,23 @@ ComPtr<Frame> texture_from_window(HWND window, ID3D11Device *device, Size buffer
     return frame_from_texture(texture.Get(), content);
 }
 
+// Allocate a fresh, opaque, content-free frame only on loss of a monitor.
+// Never use the last granted DMA-BUF as an idle frame after revocation.
+ComPtr<Frame> stopped_monitor(ID3D11Device *device, Size size) {
+    if (!valid_size(size)) return {};
+    const size_t count = static_cast<size_t>(size.Width) * size.Height;
+    auto pixels = std::unique_ptr<UINT32[]>(new (std::nothrow) UINT32[count]);
+    if (!pixels) return {};
+    std::fill_n(pixels.get(), count, 0xff000000u);
+    const D3D11_SUBRESOURCE_DATA data{pixels.get(), static_cast<UINT>(size.Width) * 4, 0};
+    auto desc = texture_description(size);
+    desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(device->CreateTexture2D(&desc, &data, &texture))) return {};
+    return frame_from_texture(texture.Get(), size);
+}
+
 unsigned test_rate() {
     wchar_t value[8];
     const DWORD length = GetEnvironmentVariableW(L"FELIX_WGC_FRAME_RATE", value, ARRAYSIZE(value));
@@ -534,6 +559,9 @@ class CapturePool final : public Object<CapturePool, FramePool, Closable> {
         const auto lead = gpu.wanted() ? std::min(period, std::chrono::nanoseconds(36000000))
                                        : std::chrono::nanoseconds::zero();
         CaptureTiming timing;
+        // A recreated pool needs a new clear at its own size. Do not
+        // allocate anything on ordinary 24 ms timeouts or a static desktop.
+        UINT64 cleared_generation = ~UINT64{0};
         auto wait_until = [&](std::unique_lock<std::mutex> &lock, CaptureClock::time_point when) {
             if (when <= CaptureClock::now()) return !running_;
             const auto started = trace ? CaptureClock::now() : CaptureClock::time_point{};
@@ -554,6 +582,7 @@ class CapturePool final : public Object<CapturePool, FramePool, Closable> {
             HWND window = nullptr;
             const bool active = target->live(&window) && (gpu.wanted() || window);
             ComPtr<Frame> frame;
+            bool clearing = false;
             if (active) {
                 if (gpu.wanted()) {
                     ComPtr<ID3D11Texture2D> texture;
@@ -562,10 +591,14 @@ class CapturePool final : public Object<CapturePool, FramePool, Closable> {
                     const bool ready = gpu.read(device.Get(), texture_description(size), texture, content, work);
                     if (trace) timing.add(work, ready);
                     if (ready) {
+                        cleared_generation = ~UINT64{0};
                         d3d11_probe_once(device.Get(), texture.Get());
                         srv_probe_once(device.Get(), texture.Get());
                         cross_thread_probe_once(device.Get(), texture.Get());
                         frame = frame_from_texture(texture.Get(), content);
+                    } else if (gpu.interrupted() && !gpu.failed() && cleared_generation != generation) {
+                        clearing = true;
+                        frame = stopped_monitor(device.Get(), size);
                     }
                 } else {
                     const auto started = trace ? CaptureClock::now() : CaptureClock::time_point{};
@@ -590,7 +623,9 @@ class CapturePool final : public Object<CapturePool, FramePool, Closable> {
                     target->signal_closed();
                     break;
                 }
+                if (clearing && generation == generation_) latest_.Reset();
                 delivered = frame && generation == generation_;
+                if (delivered && clearing) cleared_generation = generation;
                 if (delivered) {
                     if (trace) {
                         ++timing.published;
@@ -790,9 +825,10 @@ public:
         if (GetTickCount64() < gpu_retry_after.load()) return E_FAIL;
         MONITORINFOEXW info{};
         info.cbSize = sizeof(info);
-        if (!authorized_monitor(monitor, info)) return E_INVALIDARG;
+        unsigned index = 0;
+        if (!authorized_monitor(monitor, info, index)) return E_INVALIDARG;
         ComPtr<CaptureItem> item;
-        item.Attach(new (std::nothrow) CaptureItem(monitor, info));
+        item.Attach(new (std::nothrow) CaptureItem(monitor, info, index));
         if (!item) return E_OUTOFMEMORY;
         const HRESULT result = item->QueryInterface(iid, out);
         if (SUCCEEDED(result) && GetEnvironmentVariableW(L"FELIX_WGC_TIMING", nullptr, 0))

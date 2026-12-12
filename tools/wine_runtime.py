@@ -23,6 +23,7 @@ PATCH_SERIES = (
     "0072-explorer-Delegate-companion-tray-visibility-to-its-owner.patch",
     "0073-winex11-Keep-profiled-invisible-decorations-transparent.patch",
     "0074-winex11-Tolerate-overlay-readback-resize-races.patch",
+    "0080-win32u-Skip-outdated-live-resize-presents.patch",
 )
 WINE_SOURCE = "felix-proton-uu-test.1-modified-wine-source/wine"
 SDK = ("registry.gitlab.steamos.cloud/proton/steamrt4/sdk/x86_64@sha256:"
@@ -31,6 +32,7 @@ MODULES = {
     "wineserver": "files/bin/wineserver",
     "ntdll.so": "files/lib/wine/x86_64-unix/ntdll.so",
     "wow64.dll": "files/lib/wine/x86_64-windows/wow64.dll",
+    "win32u.so": "files/lib/wine/x86_64-unix/win32u.so",
     "winex11.so": "files/lib/wine/x86_64-unix/winex11.so",
     "explorer.so": "files/lib/wine/x86_64-unix/explorer.so",
 }

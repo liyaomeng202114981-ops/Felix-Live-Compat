@@ -1,10 +1,10 @@
 # 从零安装
 
-目标环境是 Ubuntu 26.04 x86-64、GNOME Wayland、XWayland、PipeWire 和 Vulkan。采集需要一个可确定的 DRM render node。运行还需要 systemd 用户服务、Steam Linux Runtime 4、`python3-gi`、`python3-xlib`、`gir1.2-atspi-2.0`、`tar` 和 `zstd`。
+目标环境是 Ubuntu 26.04 x86-64、GNOME Wayland、XWayland、PipeWire 和 Vulkan。采集需要一个可确定的 DRM render node。运行还需要 systemd 用户服务、Steam Linux Runtime 4、`python3-gi`、`python3-xlib`、`gir1.2-atspi-2.0`、`tar`、`zstd`、`libxcb1` 和 `libxcb-damage0`。右键的显示器管理框使用 `zenity`。
 
 ## 构建兼容包
 
-构建环境需要 Docker、`patch`、`python3-pefile`、C 编译器、`pkg-config`、`libpipewire-0.3-dev`、`libspa-0.2-dev`、`libdrm-dev`、`libvulkan-dev` 和 `glslang-tools`。固定的 SteamRT4 SDK 同时用来构建 WGC 组件与 Wine 的 IPC 和 XWayland 模块。在源码目录执行：
+构建环境需要 Docker、`patch`、`python3-pefile`、C 编译器、`pkg-config`、`libpipewire-0.3-dev`、`libspa-0.2-dev`、`libdrm-dev`、`libvulkan-dev`、`libxcb1-dev`、`libxcb-damage0-dev` 和 `glslang-tools`。固定的 SteamRT4 SDK 同时用来构建 WGC 组件与 Wine 的 IPC 和 XWayland 模块。在源码目录执行：
 
 ```bash
 sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/x86_64@sha256:6c1789cad862fd8ed9d46d71bbf8752bb7cb2336ab5e9680c0f0e3e7c88d77f1

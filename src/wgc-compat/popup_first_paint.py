@@ -12,7 +12,14 @@ import time
 
 from Xlib import X, Xatom, display, error
 
-WIDTH, HEIGHT = 280, 162
+GUEST_DPI = int(os.getenv("FELIX_GUEST_DPI", "96"))
+
+
+def px(value):
+    return (value * GUEST_DPI + 48) // 96
+
+
+WIDTH, HEIGHT = px(280), px(162)
 OPAQUE = 0xffffffff
 MAX_WAIT = 8.0
 CHECK_INTERVAL = 0.008
@@ -52,10 +59,11 @@ class ExitDialogPresenter:
 
     def is_exit_dialog(self, window):
         geometry = window.get_geometry()
-        if (geometry.width, geometry.height, geometry.depth) != (WIDTH, HEIGHT, 32):
+        if (GUEST_DPI not in (96,120,144,168,192) or
+                (geometry.width, geometry.height, geometry.depth) != (WIDTH, HEIGHT, 32)):
             return False
         owner = window.get_wm_transient_for()
-        if (owner is None or window.get_wm_class() != self.window_class
+        if (owner is None or owner.id != self.parent.id or window.get_wm_class() != self.window_class
                 or self.cardinal(window, "_NET_WM_PID") != self.pid
                 or self.cardinal(owner, "_NET_WM_PID") != self.pid
                 or owner.get_wm_class() != self.window_class):
@@ -71,11 +79,11 @@ class ExitDialogPresenter:
         if window.get_attributes().map_state != X.IsViewable:
             return False
         # The buttons and labels are excluded by sampling the upper body.
-        image = window.get_image(0, 0, WIDTH, 144, X.ZPixmap, OPAQUE).data
+        image = window.get_image(0, 0, WIDTH, px(144), X.ZPixmap, OPAQUE).data
         dark = total = 0
         for y in range(10, 100, 8):
-            for x in range(14, WIDTH - 14, 8):
-                offset = (y * WIDTH + x) * 4
+            for x in range(14, 280 - 14, 8):
+                offset = (px(y) * WIDTH + px(x)) * 4
                 blue, green, red, alpha = image[offset:offset + 4]
                 total += 1
                 if alpha >= 245 and max(red, green, blue) <= 85:
@@ -87,7 +95,7 @@ class ExitDialogPresenter:
         button = 0
         for y in (118, 136):
             for x in (164, 184, 220, 240):
-                offset = (y * WIDTH + x) * 4
+                offset = (px(y) * WIDTH + px(x)) * 4
                 blue, green, red, alpha = image[offset:offset + 4]
                 if alpha >= 245 and red >= 150 and red - max(green, blue) >= 65:
                     button += 1
@@ -150,6 +158,14 @@ class ExitDialogPresenter:
                         window = event.window
                         if window.id not in self.finished:
                             self.pending[window.id] = (window, now + .75)
+                    elif event.type == X.UnmapNotify:
+                        wid = event.window.id
+                        dialog = self.held.pop(wid, None)
+                        if dialog:
+                            with suppress(error.XError):
+                                self.reveal(dialog, "unmapped")
+                        self.pending.pop(wid, None)
+                        self.finished.discard(wid)
                     elif event.type == X.DestroyNotify:
                         wid = event.window.id
                         self.finished.discard(wid)
@@ -157,7 +173,8 @@ class ExitDialogPresenter:
                         self.held.pop(wid, None)
                 for wid, (window, deadline) in tuple(self.pending.items()):
                     try:
-                        matched = self.is_exit_dialog(window)
+                        matched = (self.is_exit_dialog(window) and
+                                   window.get_attributes().map_state == X.IsViewable)
                         if matched:
                             self.hold(window, now)
                     except error.XError:
@@ -168,7 +185,9 @@ class ExitDialogPresenter:
                             self.finished.add(wid)
                 for wid, dialog in tuple(self.held.items()):
                     try:
-                        if now - dialog.started >= MAX_WAIT:
+                        if not self.is_exit_dialog(dialog.window):
+                            self.reveal(dialog, "identity-changed")
+                        elif now - dialog.started >= MAX_WAIT:
                             self.reveal(dialog, "timeout")
                         else:
                             if not self.painted_frame(dialog.window):

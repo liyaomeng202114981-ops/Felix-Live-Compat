@@ -6,8 +6,11 @@ import argparse
 import filecmp
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import tempfile
+import time
 
 CLASSES = ("GraphicsCaptureItem", "Direct3D11CaptureFramePool", "GraphicsCaptureSession")
 
@@ -34,6 +37,47 @@ def stage_files(root, prefix, base_dll, system32):
         os.replace(tmp, target)
 
 
+def capture_registry(text):
+    """Prepare only the three 64-bit entries in a stopped trial prefix."""
+    sep = chr(92) * 2
+    base = ("[Software" + sep + "Microsoft" + sep + "WindowsRuntime" + sep +
+            "ActivatableClassId" + sep + "Windows.Graphics.Capture.")
+    target = '"DllPath"="C:' + sep + "windows" + sep + "system32" + sep + 'felix_wgc.dll"'
+    stock = target.replace("felix_wgc.dll", "graphicscapture.dll")
+    for name in CLASSES:
+        key = f"{base}{name}]"
+        starts = list(re.finditer("^" + re.escape(key) + r"[^\n]*\n", text, re.M | re.I))
+        if not starts:
+            text = text.rstrip("\n") + f"\n\n{key} {int(time.time())}\n{target}\n"
+            continue
+        if len(starts) != 1:
+            raise ValueError(f"Ambiguous registration for {name}")
+        begin = starts[0].end()
+        end = text.find("\n[", begin)
+        if end < 0:
+            end = len(text)
+        values = list(re.finditer(r'^"DllPath"=.*$', text[begin:end], re.M | re.I))
+        if len(values) != 1 or values[0].group().lower() not in {stock.lower(), target.lower()}:
+            raise ValueError(f"Unknown capture provider for {name}")
+        value = values[0]
+        text = text[:begin + value.start()] + target + text[begin + value.end():]
+    return text
+
+
+def write_registry(prefix):
+    path = inside(prefix / "pfx/system.reg", prefix)
+    original = path.read_text(encoding="utf-8")
+    text = capture_registry(original)
+    if text != original:
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as tmp:
+            tmp.write(text)
+        try:
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    return len(CLASSES)
+
+
 def register(root, prefix, proton, wrapper, wine_env):
     lines = ["Windows Registry Editor Version 5.00", ""]
     for name in CLASSES:
@@ -48,7 +92,7 @@ def register(root, prefix, proton, wrapper, wine_env):
                    env=(os.environ if wine_env is None else wine_env) | {"WINEDEBUG": "-all"})
 
 
-def stage_capture(root, prefix, runner, wrapper, *, wine_env=None):
+def stage_capture(root, prefix, runner, wrapper, *, wine_env=None, register_wine=False):
     system32 = inside(prefix / "pfx/drive_c/windows/system32", prefix)
     dxvk_dll = inside(runner / "files/lib/wine/dxvk/x86_64-windows/d3d11.dll", runner)
     base_dll = inside(dxvk_dll.with_name("felix_d3d11_base.dll"), runner)
@@ -63,7 +107,10 @@ def stage_capture(root, prefix, runner, wrapper, *, wine_env=None):
     tmp = inside(dxvk_dll.with_suffix(".trial-tmp"), runner)
     shutil.copyfile(forwarder, tmp)
     os.replace(tmp, dxvk_dll)
-    register(root, prefix, inside(runner / "proton", runner), wrapper, wine_env)
+    if register_wine:
+        register(root, prefix, inside(runner / "proton", runner), wrapper, wine_env)
+    else:
+        write_registry(prefix)
 
 
 def main():
